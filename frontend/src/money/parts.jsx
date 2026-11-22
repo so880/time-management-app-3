@@ -2,6 +2,10 @@
 import { REC_LABEL, VALIDITY_LABEL } from './logic.js'
 
 /* ---------- 小さな部品 ---------- */
+// 道具（記録の追加・取り込み・カテゴリ・AI 設定・バックアップ）の入れ物。シートの中に開いた状態で出す（見出しはシートの見出し）
+export function ToolPanel({ label, children }) {
+  return <section className="ios-widget msf-panel" aria-label={label}>{children}</section>
+}
 export function Badge({ validity }) {
   const v = validity || 'unrated'
   return <span className={`m-badge v-${v}`}>{VALIDITY_LABEL[v]}</span>

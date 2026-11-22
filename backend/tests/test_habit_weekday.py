@@ -1,22 +1,8 @@
 """習慣は暦どおりの曜日で出る（祝日・振替で変わるのは時間割だけ。2026-11-03 依頼者の決定）"""
 from datetime import date, timedelta
 
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
-from app import crud, life_api, models, todo_api
-
-
-@pytest.fixture()
-def db():
-    engine = create_engine("sqlite://")
-    models.Base.metadata.create_all(engine)
-    s = sessionmaker(bind=engine)()
-    crud.set_setting(s, "todo_v1_migrated", True)
-    s.commit()
-    yield s
-    s.close()
+from app import life_api, models
+from app.services import quota
 
 
 def test_habit_follows_real_weekday_even_on_override_holiday(db):
@@ -31,6 +17,6 @@ def test_habit_follows_real_weekday_even_on_override_holiday(db):
     db.add(models.DayOverride(date=day, mode="holiday", weekday=None))
     db.commit()
     assert life_api.day_info(db, day)["effective_weekday"] == 5   # 時間割は土曜日程
-    titles = [it.title for it in todo_api.habits_for_date(db, day)]
+    titles = [it.title for it in quota.habits_for_date(db, day)]
     assert titles == ["筋トレ"]
-    assert todo_api._habit_weekday(db, day) == 1
+    assert quota.habit_weekday(day) == 1

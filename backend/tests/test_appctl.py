@@ -70,3 +70,27 @@ def test_backend_and_frontend_matching_only_ours():
     assert appctl._is_frontend("node vite.js --port 5173", fe) is True
     assert appctl._is_frontend(r"node c:\financeapp\frontend\node_modules\vite\bin\vite.js",
                                r"c:\financeapp\frontend") is False  # 他のアプリの Vite は止めない
+
+
+def test_log_rotates_when_too_big(tmp_path, monkeypatch):
+    monkeypatch.setattr(appctl, "LOGS", tmp_path)
+    monkeypatch.setattr(appctl, "LOG_MAX_BYTES", 200)
+    for i in range(40):
+        appctl.log("blocked.log", f"止めました {i:03d} " + "x" * 20)
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["blocked.log", "blocked.log.1", "blocked.log.2", "blocked.log.3"]
+    assert all(p.stat().st_size < 400 for p in tmp_path.iterdir())
+    assert "039" in (tmp_path / "blocked.log").read_text(encoding="utf-8")
+
+
+def test_log_keeps_writing_when_rotation_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(appctl, "LOGS", tmp_path)
+    monkeypatch.setattr(appctl, "LOG_MAX_BYTES", 10)
+
+    def busy(*a, **k):
+        raise PermissionError("使用中")
+    monkeypatch.setattr(appctl.os, "replace", busy)
+    appctl.log("guard.log", "1")
+    appctl.log("guard.log", "2" * 20)
+    appctl.log("guard.log", "3")
+    assert (tmp_path / "guard.log").read_text(encoding="utf-8").count("\n") == 3

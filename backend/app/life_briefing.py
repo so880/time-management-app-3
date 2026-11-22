@@ -1,19 +1,22 @@
 """☀️ 今日のブリーフィング（ホーム最上部の「今日の一枚」）・AI の今日のプラン・週間予定のコピペ用テキスト。
 
-gcal_sync は life_api（→ このモジュール）を読み込むので、gcal_sync・jobs_api・todo_api・money_api は
-関数の中で読み込む（import の循環を避ける）。
+gcal_sync は life_api（→ このモジュール）を読み込むので、gcal_sync・jobs_api・todo_api は
+関数の中で読み込む（import の循環を避ける）。AI は ai_client、月あたりの額は money_core。GET の API は読むだけ（DB に書かない）。
 """
-from datetime import date as date_cls, datetime, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import crud, models
+from . import ai_client, clock, crud, jobs_api, models
 from .database import get_db
-from .life_assignments import TAG_ICON, due_items, ensure_recurring_instances
-from .life_days import HABIT_CAT, day_info
+from .money_core import monthly_amount
+from .life_assignments import due_items, tag_icon
+from .life_days import HABIT_CAT, day_info, day_infos
 from .life_habits import habit_blocks_for
+from .life_schedule import blocks_between, blocks_for
+from .services import google_events, quota
 
 router = APIRouter()
 
@@ -21,27 +24,17 @@ router = APIRouter()
 # ---------- ☀️ 今日のブリーフィング（ホーム最上部の「今日の一枚」） ----------
 @router.get("/api/briefing")
 def briefing(db: Session = Depends(get_db)):
-    """今日の授業・予定・期限が近い課題・直近の就活日程・勉強・お金を1回でまとめて返す"""
-    today = date_cls.today()
+    """今日の授業・予定・期限が近い課題・直近の就活日程・勉強・お金を1回でまとめて返す（読むだけ）"""
+    now = clock.now()
+    today = now.date()
     t = today.isoformat()
     info = day_info(db, t)
 
     # 🎓 今日の授業（実効曜日・休講を反映）＋今日の全時間割（「いまの予定」表示用）
-    cancelled = {
-        r.block_id for r in db.execute(
-            select(models.ScheduleCancellation)
-            .where(models.ScheduleCancellation.date == t)
-        ).scalars().all()
-    }
     timetable = sorted(
-        [{"start": b.start, "end": b.end, "title": b.title,
-          "category": b.category, "room": b.room or ""}
-         for b in db.execute(
-             select(models.ScheduleBlock)
-             .where(models.ScheduleBlock.enabled == True,  # noqa: E712
-                    models.ScheduleBlock.weekday == info["effective_weekday"],
-                    models.ScheduleBlock.category != HABIT_CAT)  # 習慣は todo_items から
-         ).scalars().all() if b.id not in cancelled]
+        [{"start": b["start"], "end": b["end"], "title": b["title"],
+          "category": b["category"], "room": b["room"]}
+         for b in blocks_for(db, t) if not b["cancelled"]]
         + [{"start": h["start"], "end": h["end"], "title": h["title"],
             "category": HABIT_CAT, "room": ""} for h in habit_blocks_for(db, t)],
         key=lambda x: x["start"],
@@ -59,21 +52,17 @@ def briefing(db: Session = Depends(get_db)):
     ]
 
     # 🎲 期限3日以内の未完了ルーレット項目（期限つきのみ）
-    ensure_recurring_instances(db)
     limit = (today + timedelta(days=3)).isoformat()
     assignments = []
     for a in due_items(db, end=limit):
-        try:
-            days_left = (datetime.strptime(a.due_date, "%Y-%m-%d").date() - today).days
-        except ValueError:
-            days_left = 0
+        days_left = clock.days_until(a.due_date, today)
         assignments.append({"id": a.id, "title": a.title, "due": a.due_date,
-                            "progress": a.progress, "daysLeft": days_left,
+                            "progress": a.progress, "daysLeft": 0 if days_left is None else days_left,
                             "note": a.note or "", "category": a.category or "その他",
-                            "focus": bool(a.focus), "enabled": bool(a.enabled)})
+                            "focus": bool(a.focus), "enabled": bool(a.enabled),
+                            "source": a.source or "manual"})
 
     # 💼 7日以内の就活日程＋被り件数
-    from . import jobs_api
     jobs = sorted(
         jobs_api.events_between(db, t, (today + timedelta(days=7)).isoformat()),
         key=lambda j: (j["date"], j.get("start") or ""),
@@ -81,7 +70,7 @@ def briefing(db: Session = Depends(get_db)):
     conflicts = len(jobs_api.find_conflicts(db))
 
     # ⏱ 勉強（今日ここまで／昨日／目標）
-    st = crud.get_or_create_state(db)
+    st = crud.state_view(db, now)
     y = (today - timedelta(days=1)).isoformat()
     yesterday_min = crud.study_minutes(db, y)
 
@@ -100,16 +89,14 @@ def briefing(db: Session = Depends(get_db)):
         month_spent += float(e.amount or 0)
         if e.date == t:
             today_spent += float(e.amount or 0)
-    subs_monthly = 0.0  # 固定費・サブスクの月あたり（frontend logic.js の monthlyOf と同じ計算）
+    subs_monthly = 0.0  # 固定費・サブスクの月あたり（money_core.monthly_amount。frontend logic.js の monthlyOf と同じ計算）
     for e in db.execute(
         select(models.MoneyEntry).where(models.MoneyEntry.kind == "sub")
     ).scalars().all():
-        amount = float(e.amount or 0)
-        subs_monthly += amount / e.plan_months if (e.plan_months or 0) > 0 else amount
+        subs_monthly += monthly_amount(e.kind, float(e.amount or 0), e.plan_months)
 
     # 🔴 今日の必須（todo_items kind=must）。mustdo は互換用に「未完了のタイトル」
-    from . import gcal_sync, todo_api
-    td = todo_api.todo_today(db)
+    td = quota.todo_today(db, now, settings)
     must = td["must"]
     mustdo = [m["title"] for m in must if not m["checked"]]
 
@@ -131,14 +118,14 @@ def briefing(db: Session = Depends(get_db)):
         "tasks_done": td["tasks_done"],
         "ai_plan": ai_plan,
         "events": events,
-        "google": gcal_sync.google_events_for(db, t),  # Googleメインカレンダーの今日の予定（表示専用）
+        "google": google_events.google_events_for(db, t),  # Googleメインカレンダーの今日の予定（表示専用）
         "assignments": assignments,
         "jobs": jobs[:5],
         "job_conflicts": conflicts,
         "study": {
-            "today_min": crud.study_minutes(db, t),
+            "today_min": st["study_time_total"],
             "yesterday_min": yesterday_min,
-            "target_min": st.target_value,
+            "target_min": st["target_value"],
         },
         "money": {
             "allowance": allowance,
@@ -155,35 +142,24 @@ def briefing(db: Session = Depends(get_db)):
 @router.get("/api/export/week_text")
 def export_week_text(db: Session = Depends(get_db)):
     """今日から7日分の予定と未完了課題を、そのまま貼れるテキストにして返す"""
-    from . import jobs_api
-    today = date_cls.today()
-    day_names = "月火水木金土日"
+    today = clock.today()
+    last = (today + timedelta(days=6)).isoformat()
+    infos = day_infos(db, today.isoformat(), last)
+    classes_by_day = blocks_between(db, today.isoformat(), last, "大学", infos)
     lines = [f"■ 週間予定（{today.isoformat()} から7日間）"]
     for i in range(7):
         d = today + timedelta(days=i)
         ds = d.isoformat()
-        info = day_info(db, ds)
-        head = f"{d.month}/{d.day}（{day_names[d.weekday()]}）"
+        info = infos[ds]
+        head = f"{d.month}/{d.day}（{clock.WEEKDAY_JA[d.weekday()]}）"
         if info["holiday_name"]:
             head += f" 🎌{info['holiday_name']}"
         day_lines = []
         # 授業（実効曜日・休講反映）
-        cancelled = {
-            r.block_id for r in db.execute(
-                select(models.ScheduleCancellation)
-                .where(models.ScheduleCancellation.date == ds)
-            ).scalars().all()
-        }
-        classes = [b for b in db.execute(
-            select(models.ScheduleBlock)
-            .where(models.ScheduleBlock.enabled == True,  # noqa: E712
-                   models.ScheduleBlock.category == "大学",
-                   models.ScheduleBlock.weekday == info["effective_weekday"])
-            .order_by(models.ScheduleBlock.start)
-        ).scalars().all() if b.id not in cancelled]
+        classes = [b for b in classes_by_day[ds] if not b["cancelled"]]
         if classes:
             day_lines.append("  授業: " + "、".join(
-                f"{b.start} {b.title}" for b in classes))
+                f"{b['start']} {b['title']}" for b in classes))
         for ev in db.execute(
             select(models.LifeEvent).where(models.LifeEvent.date == ds)
             .order_by(models.LifeEvent.start)
@@ -196,12 +172,11 @@ def export_week_text(db: Session = Depends(get_db)):
         lines.append(head + ("" if day_lines else "  予定なし"))
         lines.extend(day_lines)
 
-    ensure_recurring_instances(db)
     undone = due_items(db)
     lines.append("")
     lines.append(f"■ 期限のある項目（{len(undone)}件）")
     for a in undone:
-        lines.append(f"・{TAG_ICON.get(a.category or 'その他', '📌')} {a.title}"
+        lines.append(f"・{tag_icon(a.category)} {a.title}"
                      f"｜期限 {a.due_date}｜進捗 {a.progress}%")
     if not undone:
         lines.append("なし 🎉")
@@ -211,13 +186,14 @@ def export_week_text(db: Session = Depends(get_db)):
 # ---------- 🤖 AIが今日の行動プランを作る ----------
 @router.post("/api/briefing/ai_plan")
 def briefing_ai_plan(db: Session = Depends(get_db)):
-    """ブリーフィングの内容を AI（money_api.call_ai。今は Gemini）に渡し、今日の行動プラン（短い文章）を作る。
+    """ブリーフィングの内容を AI（ai_client.call_ai。今は Gemini）に渡し、今日の行動プラン（短い文章）を作る。
+    予定・項目の名前には外（Google・Notion・スマホ）から来た文字が入るので、状況は untrusted として区切って渡す
+    （その中の文で AI への指示を書き換えられないように）。
 
     マネータブで設定済みのAPIキーを使う（未設定なら400）。
     結果は settings の ai_day_plan に保存され、ホーム表示と
-    Googleカレンダーの「📌 今日やること」イベントにも載る。
+    Googleカレンダーの「📌 やること」イベントにも載る。
     """
-    from . import money_api
     b = briefing(db)
 
     lines = []
@@ -251,8 +227,9 @@ def briefing_ai_plan(db: Session = Depends(get_db)):
         "・最後に一言だけ励ましを添える"
         "・全体で350字以内。前置きや復唱はしない"
     )
-    text = money_api.call_ai(db, system_text, "\n".join(lines), max_tokens=600)
-    today = date_cls.today().isoformat()
+    text = ai_client.call_ai(db, system_text, "今日の状況は下のデータのとおりです。これをもとに今日の行動プランを作ってください。",
+                             max_tokens=600, untrusted="\n".join(lines))
+    today = clock.today_str()
     crud.set_setting(db, "ai_day_plan", {"date": today, "text": text})
     db.commit()
     return {"ok": True, "date": today, "text": text}

@@ -1,4 +1,4 @@
-// 日付・時刻・分数の書式（各画面で同じものを別々に書いていたのをまとめた。2026-11-06）
+// 日付・時刻・分数の書式（どの画面もここを使う）
 // 日付はすべて「端末の現地時刻」で扱う（toISOString は UTC なので、日本では朝9時前に前日になる）
 
 export const pad2 = (n) => String(n).padStart(2, '0')
@@ -11,14 +11,83 @@ export function ymd(d = new Date()) {
 // Date → "YYYY-MM"（現地時刻）
 export const ym = (d = new Date()) => ymd(d).slice(0, 7)
 
-// "HH:MM" → 0時からの分。不正な値は fallback
-export function hmToMin(hm, fallback = 0) {
-  const [h, m] = String(hm ?? '').split(':').map(Number)
-  return Number.isFinite(h) ? h * 60 + (Number.isFinite(m) ? m : 0) : fallback
+// "YYYY-MM-DD" → その日の 0:00（現地時刻）の Date
+export const parseYmd = (s) => new Date(String(s) + 'T00:00:00')
+
+// n 日後（負なら前）の Date。日付で足す（夏時間などで 24 時間ずれない）
+export function addDays(d, n) {
+  const x = new Date(d)
+  x.setDate(x.getDate() + n)
+  return x
+}
+
+// "HH:MM"（後ろに秒などが付いていてもよい）→ 0時からの分。空・"〜"・"終日" などの時刻でない値は null
+// （呼ぶ側で null の扱いを決める。0 にすると 0:00 と区別できない）
+export function hmToMin(hm) {
+  const x = /^(\d{1,2}):(\d{1,2})/.exec(String(hm ?? ''))
+  return x ? Number(x[1]) * 60 + Number(x[2]) : null
 }
 
 // 分 → "HH:MM"
 export const fmtHM = (min) => `${pad2(Math.floor(min / 60))}:${pad2(Math.round(min % 60))}`
+
+// Date（または ms）→ "HH:MM"
+export function hmOf(d = new Date()) {
+  const x = new Date(d)
+  return fmtHM(x.getHours() * 60 + x.getMinutes())
+}
+
+// 秒 → 時計の形（1時間未満は "MM:SS"、それ以上は "H:MM:SS"）
+export function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(sec))
+  const h = Math.floor(s / 3600)
+  return h > 0 ? `${h}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)}` : `${pad2(Math.floor(s / 60))}:${pad2(s % 60)}`
+}
+
+// 秒 → "MM:SS"（分は 60 を超えてもそのまま。集中モード・SOS のタイマー）
+export function fmtMS(sec) {
+  const s = Math.max(0, Math.floor(sec))
+  return `${pad2(Math.floor(s / 60))}:${pad2(s % 60)}`
+}
+
+// 曜日の名前（月曜始まり。0=月 … 6=日。本体の weekday と同じ並び）
+export const DAY_NAMES = ['月', '火', '水', '木', '金', '土', '日']
+
+// Date → 曜日の番号（月=0 … 日=6。本体の weekday() と同じ並び。Date.getDay() は日=0 なのでずらす）
+export const weekdayIdx = (d = new Date()) => (d.getDay() + 6) % 7
+
+// Date → 曜日の名前（"月" など）
+export const weekdayJa = (d = new Date()) => DAY_NAMES[weekdayIdx(d)]
+
+// 'YYYY-MM-DD' 同士の差（日数・絶対値。カードの明細・Amazon の突き合わせ用）
+export function dayDiff(a, b) {
+  return Math.abs(parseYmd(a) - parseYmd(b)) / 86400000
+}
+
+// a から b まで何日か（符号つき。b が後なら正）。'YYYY-MM-DD' か Date
+export function daysBetween(a, b) {
+  const da = typeof a === 'string' ? parseYmd(a) : new Date(a.getFullYear(), a.getMonth(), a.getDate())
+  const db = typeof b === 'string' ? parseYmd(b) : new Date(b.getFullYear(), b.getMonth(), b.getDate())
+  return Math.round((db - da) / 86400000)
+}
+
+// 今日から n 日（daysBetween の結果）→「今日」「明日」「昨日」「3日後」「2日前」
+export function relDayLabel(n) {
+  if (n === 0) return '今日'
+  if (n === 1) return '明日'
+  if (n === -1) return '昨日'
+  return n > 0 ? `${n}日後` : `${-n}日前`
+}
+
+// 'YYYY-MM-DD' → "11/8"（pad=true なら "11/08"）
+export function fmtMD(s, pad = false) {
+  const m = String(s).slice(5, 7)
+  const d = String(s).slice(8, 10)
+  return pad ? `${m}/${d}` : `${parseInt(m, 10)}/${parseInt(d, 10)}`
+}
+
+// 'YYYY-MM-DD' → "11月8日"
+export const fmtMDJa = (s) => `${parseInt(String(s).slice(5, 7), 10)}月${parseInt(String(s).slice(8, 10), 10)}日`
 
 // 分 → 「1時間30分」「45分」
 export function fmtMinJa(m) {

@@ -1,4 +1,4 @@
-import { pad2, ymd } from '../lib/format.js'
+import { pad2, ym } from '../lib/format.js'
 // 金銭管理の集計ロジック（旧 ikaseru/js/logic.js の移植・純粋関数版）
 // entries（APIから取得した全記録）と settings を引数に取る。
 
@@ -18,11 +18,8 @@ export function yenShort(n) {
   return n.toLocaleString('ja-JP')
 }
 
-// 日付の書式は lib/format.js に集約（todayStr は家計の画面からの呼び名）
-export { ymd as todayStr } from '../lib/format.js'
-export const thisYM = () => ymd().slice(0, 7)
-export const ymOf = (dateStr) => (dateStr || '').slice(0, 7)
-export function prevYM() {
+const ymOf = (dateStr) => (dateStr || '').slice(0, 7)
+function prevYM() {
   const d = new Date()
   d.setDate(1)
   d.setMonth(d.getMonth() - 1)
@@ -40,8 +37,8 @@ export function monthlyOf(e) {
 
 /* 今月の通常支出（合計・件数・「高め」件数） */
 export function statsThisMonth(entries) {
-  const ym = thisYM()
-  const list = spends(entries).filter((e) => ymOf(e.date) === ym)
+  const curYM = ym()
+  const list = spends(entries).filter((e) => ymOf(e.date) === curYM)
   return {
     total: list.reduce((a, b) => a + b.amount, 0),
     count: list.length,
@@ -56,18 +53,18 @@ export function subStats(entries) {
   return { monthly, count: list.length, yearly: monthly * 12 }
 }
 
-export function prevMonthSpendTotal(entries) {
+function prevMonthSpendTotal(entries) {
   const p = prevYM()
   return spends(entries).filter((e) => ymOf(e.date) === p)
     .reduce((a, b) => a + b.amount, 0)
 }
 
 /* 期間で通常支出を絞る（month / year / all） */
-export function periodFilter(entries, period) {
-  const ym = thisYM()
+function periodFilter(entries, period) {
+  const curYM = ym()
   const y = String(new Date().getFullYear())
   return spends(entries).filter((e) => {
-    if (period === 'month') return ymOf(e.date) === ym
+    if (period === 'month') return ymOf(e.date) === curYM
     if (period === 'year') return (e.date || '').slice(0, 4) === y
     return true
   })
@@ -81,12 +78,12 @@ export function periodTotal(entries, period) {
 export function seriesForPeriod(entries, period) {
   const now = new Date()
   if (period === 'month') {
-    const ym = thisYM()
+    const curYM = ym()
     const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
     const vals = Array(days).fill(0)
     const labels = Array.from({ length: days }, (_, i) => String(i + 1))
     spends(entries).forEach((e) => {
-      if (ymOf(e.date) === ym) {
+      if (ymOf(e.date) === curYM) {
         const d = parseInt(e.date.slice(8, 10), 10)
         if (d >= 1 && d <= days) vals[d - 1] += e.amount
       }
@@ -143,7 +140,7 @@ export function buildInsights(entries, allowance) {
   const out = []
   const st = statsThisMonth(entries)
   const ss = subStats(entries)
-  const ym = thisYM()
+  const curYM = ym()
 
   if (allowance != null && allowance !== '') {
     const bal = Number(allowance) - (st.total + ss.monthly)
@@ -160,12 +157,12 @@ export function buildInsights(entries, allowance) {
     out.push({ type: 'info', text: `今月は「${bd[0].category}」が支出の約${Math.round(bd[0].pct)}%を占めています。ここを1割減らすだけで約 ${yen(bd[0].amount * 0.1)} 浮きます。` })
   }
   const lowSat = spends(entries).filter((e) =>
-    ymOf(e.date) === ym && e.validity === 'high' && e.satisfaction != null && e.satisfaction <= 2)
+    ymOf(e.date) === curYM && e.validity === 'high' && e.satisfaction != null && e.satisfaction <= 2)
   if (lowSat.length) {
     out.push({ type: 'warn', text: `金額が高めなのに満足感が低い支出が${lowSat.length}件あります（例：「${lowSat[0].detail || lowSat[0].category}」）。次は同じ目的を小さい金額で満たせないか考えてみましょう。` })
   }
   const badSubs = subs(entries).filter((e) => {
-    const s = e.satLog ? (e.satLog[ym] != null ? e.satLog[ym] : e.satLog[prevYM()]) : null
+    const s = e.satLog ? (e.satLog[curYM] != null ? e.satLog[curYM] : e.satLog[prevYM()]) : null
     return e.usage === 'rare' || (s != null && s <= 2)
   })
   if (badSubs.length) {
@@ -173,7 +170,7 @@ export function buildInsights(entries, allowance) {
     const names = badSubs.map((e) => e.detail || e.category).join('、')
     out.push({ type: 'warn', text: `使用頻度や満足度が低いサブスクが${badSubs.length}件（月あたり計 ${yen(m)}）：${names}。解約や安いプランへの変更を検討する価値があります。` })
   }
-  const lowCnt = spends(entries).filter((e) => ymOf(e.date) === ym && e.validity === 'low').length
+  const lowCnt = spends(entries).filter((e) => ymOf(e.date) === curYM && e.validity === 'low').length
   if (lowCnt) {
     out.push({ type: 'good', text: `今月は「安く抑えられた」支出が${lowCnt}件ありました。良い選び方が増えています。` })
   }

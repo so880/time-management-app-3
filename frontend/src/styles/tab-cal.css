@@ -1,0 +1,116 @@
+/* =====================================================================
+   カレンダーのタブ（ios/soft/CalSoft.jsx）。共通部品は soft-parts.css
+   ===================================================================== */
+/* ---------------- カレンダー ---------------- */
+.csf .sft-lt { margin-bottom: var(--sp-3); }
+.csf-fill { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+.csf-split { display: flex; flex-direction: column; gap: var(--sp-6); }
+.csf-fill .csf-split { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr); gap: 36px; }
+.csf-fill .csf-right { min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 4px var(--sp-6) 0; scrollbar-width: thin; scrollbar-color: var(--fill) transparent; }
+.csf-month { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.csf-fill .csf-month:not(.compact) { height: 100%; }
+.csf-wk { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin-bottom: 4px; }
+.csf-wk span { text-align: center; color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); font-weight: 600; }
+.csf-wk .sat { color: color-mix(in srgb, var(--tint) 80%, var(--label-2)); }
+.csf-wk .sun { color: color-mix(in srgb, var(--c-red) 80%, var(--label-2)); }
+.csf-grid { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(0, 1fr)); gap: 4px; flex: 1 1 auto; min-height: 0; }
+.csf-grid.from-right { animation: lsbIn 0.55s var(--spring-smooth) both; --from: 56px; }
+.csf-grid.from-left { animation: lsbIn 0.55s var(--spring-smooth) both; --from: -56px; }
+.csf-cell.blank { pointer-events: none; }
+body .sft button.csf-cell {
+  position: relative; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 2px; min-height: 0; min-width: 0; overflow: hidden;
+  padding: 6px 8px; border-radius: 16px; corner-shape: squircle; text-align: left; font-weight: 400; font-size: var(--fs-footnote); line-height: var(--lh-footnote);
+  --b-bg: transparent; --b-bg-h: var(--fill-2); --b-fg: var(--label); --b-press: 0.97;
+}
+body .sft button.csf-cell.sel { --b-bg: var(--row-bg); --b-bg-h: var(--row-bg-hover); box-shadow: inset 0 0 0 1.5px var(--tint); }
+.csf-in { position: absolute; inset: 6px 8px; display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+.csf-month.compact .csf-in { inset: 6px 0 0; align-items: center; gap: 4px; }
+.csf-num { display: inline-flex; align-items: center; justify-content: center; align-self: flex-start; min-width: 28px; height: 28px; padding: 0 4px; margin: -2px 0 0 -4px; border-radius: 14px; font-size: var(--fs-subhead); font-weight: 600; font-variant-numeric: tabular-nums; }
+.csf-cell.sat .csf-num { color: color-mix(in srgb, var(--tint) 85%, var(--label)); }
+.csf-cell.sun .csf-num { color: var(--c-red); }
+.csf-cell.today .csf-num { background: var(--c-red); color: #fff; }
+.csf-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--k, var(--label-2)); flex: 0 0 auto; }
+
+/* 小さな月（点だけ）：選んだ丸がばねで滑る */
+.csf-month.compact .csf-grid { gap: 2px 0; grid-template-rows: repeat(var(--rows), 52px); flex: 0 0 auto; }
+body .sft .csf-month.compact button.csf-cell {
+  align-items: center; justify-content: flex-start; padding: 6px 0 0; gap: 4px; border-radius: 26px;
+  --b-bg: transparent; --b-bg-h: transparent; box-shadow: none; z-index: 1;
+}
+.csf-month.compact .csf-num { margin: 0; align-self: center; width: 34px; height: 34px; border-radius: 17px; font-size: var(--fs-headline); transition: color 0.3s ease, background-color 0.3s ease; }
+.csf-month.compact .csf-cell:hover:not(.sel) .csf-num { background: var(--fill-2); }
+.csf-month.compact .csf-cell.sel .csf-num { color: #fff; background: transparent; }
+.csf-month.compact .csf-cell.today:not(.sel) .csf-num { background: transparent; color: var(--c-red); box-shadow: inset 0 0 0 1.5px var(--c-red); }
+.csf-dots { display: flex; gap: 3px; height: 6px; }
+.csf-sel {
+  position: absolute; z-index: 0; left: 0; top: 0; width: calc(100% / 7); height: 52px; pointer-events: none;
+  transform: translate(calc(var(--c) * 100%), calc(var(--r) * 54px)); transition: transform 0.6s var(--spring);
+}
+.csf-sel::before { content: ''; position: absolute; left: 50%; top: 6px; width: 34px; height: 34px; margin-left: -17px; border-radius: 50%; background: var(--tint); }
+.csf-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: var(--sp-3) var(--sp-2) 0; color: var(--label-2); font-size: var(--fs-footnote); }
+.csf-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* 選んだ日の予定 */
+@keyframes sftRise { from { opacity: 0; transform: translateY(8px); } }
+.csf-agenda { animation: sftRise 0.5s var(--spring-smooth) both; }
+.csf-ag-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-3); }
+.sft .csf-ag-title { font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 700; display: flex; align-items: baseline; gap: var(--sp-3); }
+.csf-ag-d { font-size: 56px; line-height: 1; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.csf-ag-w { font-size: var(--fs-title2); color: var(--label-2); font-weight: 500; }
+.csf-ag-caps { display: flex; gap: 6px; flex-wrap: wrap; }
+.csf-ag-acts { display: flex; gap: var(--sp-2); flex-wrap: wrap; margin: 0 0 var(--sp-4); }
+.csf-agenda .sft-group { margin-bottom: var(--sp-5); }
+.csf-empty, .csf-hint { margin: 0 0 var(--sp-5) var(--sp-2); }
+.csf-item .sft-row-lead { flex: 0 0 52px; }
+.csf-time { display: flex; flex-direction: column; font-size: var(--fs-subhead); line-height: var(--lh-subhead); color: var(--label); font-variant-numeric: tabular-nums; }
+.csf-time span { color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); }
+.csf-item.is-cancel .sft-row-title, .csf-item.is-done .sft-row-title { color: var(--label-2); }
+.csf-item.is-cancel .sft-row-title { text-decoration: line-through; }
+.csf-agenda select { max-width: 220px; font-size: var(--fs-subhead); min-height: 34px; padding: 4px 10px; }
+.csf-agenda.big .csf-ag-head { margin-bottom: var(--sp-4); }
+
+/* b：左の小さな月は幅を固定 */
+.csf-b .csf-fill .csf-split { grid-template-columns: minmax(380px, 460px) minmax(0, 1fr); gap: 48px; }
+.csf-b .csf-left { min-width: 0; }
+
+/* 丸いチェック（予定の完了） */
+body .sft input.sft-check[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; position: relative; flex: 0 0 auto;
+  width: 24px; height: 24px; margin: 0; padding: 0; border: 1.5px solid var(--label-3); border-radius: 50%;
+  background: transparent; box-shadow: none; cursor: pointer; transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+body .sft input.sft-check[type="checkbox"]::after {
+  content: ""; position: absolute; left: 7px; top: 3px; width: 6px; height: 11px; border-radius: 0;
+  border: solid #fff; border-width: 0 2px 2px 0; background: transparent; box-shadow: none; transform: rotate(45deg); opacity: 0; transition: opacity 0.2s ease;
+}
+body .sft input.sft-check[type="checkbox"]:checked { background: var(--c-green); border-color: var(--c-green); }
+body .sft input.sft-check[type="checkbox"]:checked::after { opacity: 1; transform: rotate(45deg); }
+@media (max-width: 999px) {
+  .csf .sft-lt-acts { margin-left: auto; }
+  .csf-month.compact .csf-grid { grid-template-rows: repeat(var(--rows), 46px); }
+  .csf-sel { height: 46px; transform: translate(calc(var(--c) * 100%), calc(var(--r) * 48px)); }
+  .csf-ag-d { font-size: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .csf-sel { transition: none; }
+}
+
+/* カレンダー b：大事な予定 */
+.csf-dot.faded { opacity: 0.35; }
+.csf-month.compact .csf-dots .csf-dot { width: 7px; height: 7px; }
+.csf-imp .csf-ag-head { margin-bottom: var(--sp-3); }
+.csf-imp-row { min-height: 56px; }
+.csf-imp-row .sft-row-lead { flex: 0 0 92px; }
+.csf-imp-type { display: inline-flex; align-items: center; gap: 6px; color: var(--k); font-size: var(--fs-footnote); font-weight: 600; }
+.csf-imp-type i { width: 8px; height: 8px; border-radius: 50%; background: var(--k); }
+.csf-imp-row.is-done .sft-row-title { color: var(--label-2); }
+.csf-disc { margin: 0 0 var(--sp-4); }
+body .sft button.csf-disc-btn { display: inline-flex; align-items: center; gap: 4px; height: 32px; min-height: 0; padding: 0 12px; --b-bg: transparent; --b-bg-h: var(--fill-2); --b-fg: var(--tint); font-weight: 500; }
+.csf-disc-chev { transition: transform 0.45s var(--spring); }
+.csf-disc-btn[aria-expanded="true"] .csf-disc-chev { transform: rotate(90deg); }
+.csf-agenda.embedded { margin-top: var(--sp-3); }
+.csf-later { display: flex; flex-direction: column; }
+body .sft button.csf-later-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 6px 12px; border-radius: 12px; text-align: left; --b-bg: transparent; --b-bg-h: var(--fill-2); --b-fg: var(--label); font-weight: 400; font-size: var(--fs-subhead); }
+.csf-later-d { flex: 0 0 44px; color: var(--label-2); }
+.csf-later-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.csf-later-k { flex: 0 0 auto; color: var(--label-2); font-size: var(--fs-footnote); }

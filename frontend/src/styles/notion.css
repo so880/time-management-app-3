@@ -1,0 +1,48 @@
+/* Notion から読み取った予定・作業予定・ルーティン項目の控えめな目印
+   ほかの予定と同じ色のまま、枠を点線にして「N」の小さな印を付ける。他の CSS を上書きしないよう .is-notion の下だけに書く */
+.fdv-blk.is-notion::before {
+  background: color-mix(in srgb, var(--c) var(--tl-fill), transparent);
+  box-shadow: inset 3px 0 0 var(--c), inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent);
+  outline: 1px dashed color-mix(in srgb, var(--c) 55%, transparent);
+  outline-offset: -1px;
+}
+.fdv-blk.is-notion span::after,
+.fdv-sl.is-notion::after,
+.fdy2-list li.is-notion::after,
+.rcd-lbl.is-notion::after {
+  content: 'N';
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  color: var(--label-2);
+  box-shadow: inset 0 0 0 1px var(--separator, color-mix(in srgb, var(--label-2) 40%, transparent));
+  vertical-align: 1px;
+}
+.fdy2-list li.is-notion::after { margin-left: auto; }
+.rcd-bar.is-notion { background: repeating-linear-gradient(180deg, var(--c) 0 4px, transparent 4px 6px); }
+.fdy2-legend i.notion { box-shadow: inset 0 0 0 1px var(--label-2); outline: 1px dashed var(--label-2); outline-offset: -1px; }
+.sft-cap.is-notion { outline: 1px dashed color-mix(in srgb, var(--label-2) 60%, transparent); outline-offset: -1px; }
+
+/* ルーレット項目の一覧：Notion の項目と期限切れ */
+.asg-row.is-notion .asg-title[readonly] { opacity: 0.85; }
+.asg-badge {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  color: var(--label-2);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.asg-badge.overdue { color: var(--c-red, #FF453A); font-weight: 600; }
+
+/* 設定 › Notion 連携 */
+.notion-set .edit-row { flex-wrap: wrap; }
+.notion-set select { max-width: 100%; }
+.notion-set .notion-cand { padding: 8px 0; border-top: 1px solid var(--separator, rgba(128, 128, 128, 0.25)); }
+.notion-set .notion-err { color: var(--c-red, #FF453A); }

@@ -1,8 +1,10 @@
-// 💰 利用明細 CSV の取り込み。MoneyIos.jsx から分けた（props・動作は同じ）
+// 💰 利用明細 CSV の取り込み。MoneyIos.jsx から分けた
 import { useState } from 'react'
 import * as api from '../api.js'
+import { errorText } from '../lib/useAsyncAction.js'
 import { yen } from './logic.js'
 import { autoDetectColumns, buildImportItems, decodeCSVBuffer, parseCSV } from './csv.js'
+import { ToolPanel } from './parts.jsx'
 
 /* ---------- CSV取り込み ---------- */
 function CsvImport({ entries, cats, shopMap, onImported, showToast }) {
@@ -10,19 +12,25 @@ function CsvImport({ entries, cats, shopMap, onImported, showToast }) {
   const [msg, setMsg] = useState('')
 
   const onFile = async (e) => {
-    const f = e.target.files?.[0]
+    const input = e.target
+    const f = input.files?.[0]
     if (!f) return
-    const buf = await f.arrayBuffer()
-    const rows = parseCSV(decodeCSVBuffer(buf))
-    if (!rows.length) { setMsg('CSVを読み取れませんでした。'); setState(null); return }
-    const det = autoDetectColumns(rows)
-    if (det.date < 0) det.date = 0
-    if (det.amount < 0) det.amount = Math.min(1, det.cols - 1)
-    if (det.desc < 0) det.desc = Math.min(2, det.cols - 1)
-    const mapping = { date: det.date, amount: det.amount, desc: det.desc }
-    setState({ rows, cols: det.cols, mapping, items: buildImportItems(rows, mapping, entries, shopMap, cats) })
-    setMsg('')
-    e.target.value = ''
+    try {
+      const rows = parseCSV(decodeCSVBuffer(await f.arrayBuffer()))
+      if (!rows.length) { setMsg('CSVを読み取れませんでした。'); setState(null); return }
+      const det = autoDetectColumns(rows)
+      if (det.date < 0) det.date = 0
+      if (det.amount < 0) det.amount = Math.min(1, det.cols - 1)
+      if (det.desc < 0) det.desc = Math.min(2, det.cols - 1)
+      const mapping = { date: det.date, amount: det.amount, desc: det.desc }
+      setState({ rows, cols: det.cols, mapping, items: buildImportItems(rows, mapping, entries, shopMap, cats) })
+      setMsg('')
+    } catch (err) {
+      setMsg('CSVを読み取れませんでした：' + (err?.message ?? ''))
+      setState(null)
+    } finally {
+      input.value = ''   // 同じファイルをもう一度選んでも読み直せるように（失敗したときも）
+    }
   }
 
   const remap = (key, col) => {
@@ -31,22 +39,25 @@ function CsvImport({ entries, cats, shopMap, onImported, showToast }) {
   }
 
   const run = async () => {
-    const items = state.items.filter((it) => it.include && it.amount > 0)
+    const chosen = state.items.filter((it) => it.include)
+    // 返金・マイナスの行は登録しない（チェックしていても）。何件外したかを知らせる
+    const items = chosen.filter((it) => it.amount > 0)
       .map((it) => ({ date: it.date, amount: it.amount, category: it.category, detail: it.desc }))
+    const skipped = chosen.length - items.length
     let res
-    try { res = await api.bulkAddMoneyEntries(items) } catch (e) { showToast('⚠️ ' + e.message); return }
+    try { res = await api.bulkAddMoneyEntries(items) } catch (e) { showToast(errorText(e)); return }
     setState(null)
     onImported()
-    showToast(`${res.added}件を登録しました ✅（カテゴリの対応は次回に引き継がれます）`)
+    showToast(`${res.added}件を登録しました ✅（カテゴリの対応は次回に引き継がれます）`
+      + (skipped > 0 ? `・返金・マイナスの ${skipped}件は登録していません` : ''))
   }
 
   const inc = state?.items.filter((it) => it.include).length ?? 0
   const dup = state?.items.filter((it) => it.dup).length ?? 0
 
   return (
-    <details className="ios-widget" style={{ marginBottom: 12 }}>
-      <summary className="w-label" style={{ cursor: 'pointer' }}>📄 利用明細の取り込み（CSV）</summary>
-      <div className="caption" style={{ margin: '6px 0' }}>
+    <ToolPanel label="利用明細の取り込み（CSV）">
+      <div className="caption u-my6">
         三井住友カード（Vpass）やJCBデビット等の明細CSVをまとめて「通常の支出」として登録
         （Shift-JIS/UTF-8自動判別・列自動判定・店名からカテゴリ推定・登録済みは重複として除外）。
       </div>
@@ -54,7 +65,7 @@ function CsvImport({ entries, cats, shopMap, onImported, showToast }) {
       {msg && <div className="warn-box">{msg}</div>}
       {state && (
         <>
-          <div className="edit-row" style={{ marginTop: 8 }}>
+          <div className="edit-row u-mt8">
             {[['date', '日付の列'], ['amount', '金額の列'], ['desc', '内容の列']].map(([k, l]) => (
               <label key={k}>{l}
                 <select value={state.mapping[k]} onChange={(e) => remap(k, parseInt(e.target.value, 10))}>
@@ -65,7 +76,7 @@ function CsvImport({ entries, cats, shopMap, onImported, showToast }) {
               </label>
             ))}
           </div>
-          <div className="caption" style={{ margin: '6px 0' }}>
+          <div className="caption u-my6">
             読み取り {state.items.length}件 ／ 登録対象 {inc}件
             {dup > 0 && `（重複の疑い ${dup}件は外してあります）`}
           </div>
@@ -97,12 +108,12 @@ function CsvImport({ entries, cats, shopMap, onImported, showToast }) {
               </div>
             ))}
           </div>
-          <button className="w-action" onClick={run} disabled={inc === 0}>
+          <button type="button" className="w-action" onClick={run} disabled={inc === 0}>
             チェックした明細をまとめて登録
           </button>
         </>
       )}
-    </details>
+    </ToolPanel>
   )
 }
 

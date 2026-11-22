@@ -1,4 +1,5 @@
-// 💰 マネータブのグラフ（折れ線・月別使用率のドーナツ）。MoneyIos.jsx から分けた（中身は同じ）
+// 💰 マネータブのグラフ（集計と推移の折れ線）。MoneyIos.jsx から分けた
+// 色は tokens.css の --chart-*（黒テーマの値は前と同じ。白テーマでも読める濃さ）
 import { yen, yenShort } from './logic.js'
 
 /* ---------- 折れ線グラフ（旧 chartSVG） ---------- */
@@ -14,48 +15,28 @@ export function LineChart({ series }) {
   const idxs = vals.length > 2 ? [0, Math.floor((vals.length - 1) / 2), vals.length - 1]
     : vals.map((_, i) => i)
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} className="m-chart" role="img">
+    <svg viewBox={`0 0 ${w} ${h}`} className="m-chart" role="img"
+         aria-label={`通常支出の推移（${labels[0] ?? ''}〜${labels[labels.length - 1] ?? ''}・最大 ${yen(max)}）`}>
       {[0, 0.5, 1].map((f) => {
         const gy = pt + ih - f * ih
         return (
           <g key={f}>
-            <line x1={pl} y1={gy} x2={w - pr} y2={gy} stroke="rgba(255,255,255,0.12)" />
-            <text x={pl - 6} y={gy + 4} textAnchor="end" fontSize="11" fill="#8a8f98">
+            <line x1={pl} y1={gy} x2={w - pr} y2={gy} stroke="var(--chart-grid)" />
+            <text x={pl - 6} y={gy + 4} textAnchor="end" fontSize="11" fill="var(--chart-axis)">
               {yenShort(max * f)}
             </text>
           </g>
         )
       })}
-      <polyline points={pts} fill="none" stroke="#4CAF50" strokeWidth="2" />
+      <polyline points={pts} fill="none" stroke="var(--chart-green)" strokeWidth="2" />
       {vals.map((v, i) => (v > 0
-        ? <circle key={i} cx={x(i)} cy={y(v)} r="3" fill="#4CAF50"><title>{labels[i]} {yen(v)}</title></circle>
+        ? <circle key={i} cx={x(i)} cy={y(v)} r="3" fill="var(--chart-green)"><title>{labels[i]} {yen(v)}</title></circle>
         : null))}
       {[...new Set(idxs)].map((i) => (
-        <text key={i} x={x(i)} y={h - 8} textAnchor="middle" fontSize="11" fill="#8a8f98">
+        <text key={i} x={x(i)} y={h - 8} textAnchor="middle" fontSize="11" fill="var(--chart-axis)">
           {labels[i]}
         </text>
       ))}
-    </svg>
-  )
-}
-
-/* ---------- 月別使用率のドーナツ（旧 usageDonutSVG） ---------- */
-export function UsageDonut({ pct }) {
-  const r = 30; const c = 38; const sw = 10
-  const C = 2 * Math.PI * r
-  const p = Math.max(0, Math.min(pct, 100))
-  const color = pct > 100 ? '#FF3B30' : pct >= 80 ? '#FF9F0A' : '#4CAF50'
-  return (
-    <svg viewBox="0 0 76 76" width="76" height="76">
-      <circle cx={c} cy={c} r={r} fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth={sw} />
-      {p > 0 && (
-        <circle cx={c} cy={c} r={r} fill="none" stroke={color} strokeWidth={sw}
-                strokeLinecap="round" strokeDasharray={`${(p / 100) * C} ${C}`}
-                transform={`rotate(-90 ${c} ${c})`} />
-      )}
-      <text x={c} y={c + 5} textAnchor="middle" fontSize="16" fontWeight="800" fill="#fff">
-        {Math.round(pct)}%
-      </text>
     </svg>
   )
 }

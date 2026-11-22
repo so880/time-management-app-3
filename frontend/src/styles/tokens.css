@@ -1,0 +1,289 @@
+/* =====================================================================
+   デザイントークン（docs/DESIGN.md の値。Apple のシステムカラー）
+   - ダークが基本（:root）。アプリの設定 ui_theme が light のときは、IosShell.jsx が
+     html[data-theme="light"] を付けるので下のライトの値になる（他のタブと同じ切り替え。OS の設定は見ない）
+   - 新しい画面はここの変数だけを使う（色・文字・間隔を直接書かない）
+   - 変数（--*）を定義するのはこのファイルだけ（部品の中だけで使う一時的な変数 --b-* などは除く）
+   - main.jsx で最初に読む
+   ===================================================================== */
+:root {
+  /* 色（ダーク） */
+  --bg-grouped: #000000;
+  --surface: #1C1C1E;
+  --surface-2: #2C2C2E;
+  --label: #FFFFFF;
+  --label-2: rgba(235, 235, 245, 0.6);
+  --label-3: rgba(235, 235, 245, 0.3);
+  --separator: rgba(84, 84, 88, 0.65);
+  --fill: rgba(120, 120, 128, 0.36);        /* 未完了の区切り・トラック */
+  --fill-2: rgba(118, 118, 128, 0.24);
+  --tint: #0A84FF;
+  --tint-fg: #FFFFFF;
+  --c-green: #30D158;
+  --c-orange: #FF9F0A;
+  --c-red: #FF453A;
+  --c-gray: #8E8E93;                        /* 種類の色分け（就活の状況・グラフ・カテゴリ） */
+  --c-indigo: #5E5CE6;
+  --c-teal: #64D2FF;
+  --c-purple: #BF5AF2;
+  --c-pink: #FF375F;
+  --c-yellow: #FFD60A;
+  --icon-green: #34C759;                    /* 設定アプリ風のアイコンのタイル（黒・白で同じ） */
+  --c-green-soft: rgba(48, 209, 88, 0.18);
+  --c-orange-soft: rgba(255, 159, 10, 0.18);
+  --c-red-soft: rgba(255, 69, 58, 0.18);
+  --tint-soft: rgba(10, 132, 255, 0.18);
+  --seg-on: #636366;                        /* 切り替え（セグメント）の選択中 */
+  --bar-bg: rgba(22, 22, 24, 0.82);         /* 浮いている部品（タブバー） */
+  /* 影：ダークでは影ではなく面の色の差で分ける。浮いている部品だけはっきり */
+  --shadow-group: none;
+  --shadow-float: 0 -1px 0 rgba(255, 255, 255, 0.08), 0 8px 32px rgba(0, 0, 0, 0.5);
+
+  /* 文字 */
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif;
+  --fs-large: 34px;  --lh-large: 41px;
+  --fs-title2: 22px; --lh-title2: 28px;
+  --fs-headline: 17px; --lh-headline: 22px;
+  --fs-body: 17px;   --lh-body: 22px;
+  --fs-subhead: 15px; --lh-subhead: 20px;
+  --fs-footnote: 13px; --lh-footnote: 18px;
+  --fs-caption: 12px; --lh-caption: 16px;
+
+  /* 形と間隔（4 の倍数） */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
+  --r-group: 12px;
+  --r-button: 10px;
+  --row-h: 44px;
+  --dur: 0.2s;
+}
+
+/* ライト（設定 ui_theme = light） */
+html[data-theme="light"] {
+  --bg-grouped: #F2F2F7;
+  --surface: #FFFFFF;
+  --surface-2: #F2F2F7;
+  --label: #000000;
+  --label-2: rgba(60, 60, 67, 0.6);
+  --label-3: rgba(60, 60, 67, 0.3);
+  --separator: rgba(60, 60, 67, 0.29);
+  --fill: rgba(120, 120, 128, 0.16);
+  --fill-2: rgba(120, 120, 128, 0.12);
+  --tint: #007AFF;
+  --c-green: #34C759;
+  --c-orange: #FF9500;
+  --c-red: #FF3B30;
+  --c-gray: #8E8E93;
+  --c-indigo: #5856D6;
+  --c-teal: #32ADE6;
+  --c-purple: #AF52DE;
+  --c-pink: #FF2D55;
+  --c-yellow: #FFCC00;
+  --c-green-soft: rgba(52, 199, 89, 0.15);
+  --c-orange-soft: rgba(255, 149, 0, 0.15);
+  --c-red-soft: rgba(255, 59, 48, 0.12);
+  --tint-soft: rgba(0, 122, 255, 0.12);
+  --seg-on: #FFFFFF;
+  --bar-bg: rgba(249, 249, 249, 0.82);
+  --shadow-group: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-float: 0 -1px 0 rgba(0, 0, 0, 0.08), 0 8px 32px rgba(0, 0, 0, 0.12);
+}
+
+/* =====================================================================
+   旧画面の値
+   ===================================================================== */
+:root {
+  --green: #4CAF50;
+  --red: #ff4b4b;
+  --yellow: #ffeb3b;
+  --fc-max: 1180px;        /* 本文の最大幅（超ワイドでも間延びさせない） */
+  --fc-col: 720px;         /* 1 列のときの最大幅 */
+  --body-bg-black: #000000;  /* 背景「黒画面」（App.jsx が body に入れる。黒・白のテーマで同じ） */
+  --body-bg-photo: #0e1117;  /* 背景画像の読み込み前・すき間の色 */
+  --fc-tabbar-h: 50px;     /* 下のタブバーの高さの既定値。浮いたタブバー（.soft-nav）は下で 70px */
+}
+.ios-shell.soft-nav { --fc-tabbar-h: 70px; }
+/* 旧画面・グラフの意味の色（白テーマでは白地で読める濃さにする） */
+:root {
+  --ok-text: #4CAF50;          /* 解放中・承認・黒字 */
+  --ng-text: #FF6B62;          /* ロック中・却下・赤字・超過 */
+  --warn-text: #ffb84d;        /* 注意の短い文 */
+  --old-sub: #9aa0a8;          /* 旧画面の補足の文字（.caption など）。白テーマでも同じ（起動画面などの暗いカードの上で使うため） */
+  --old-sub-2: #cfd4da;        /* 旧画面の少し明るい補足の文字 */
+  --strong-text: #fff;         /* 灰色の補足の中で強調する数字 */
+  --chart-grid: rgba(255, 255, 255, 0.12);
+  --chart-axis: #8a8f98;
+  --chart-label: #9aa0a8;
+  --chart-dim: rgba(255, 255, 255, 0.35);
+  --chart-green: #4CAF50;      /* 勉強時間・支出の線 */
+  --chart-blue: #64B5F6;       /* 習慣の達成率の線 */
+  --rate-ok: #4CAF50;          /* 達成率・使用率：よい */
+  --rate-mid: #FF9F0A;         /* まあまあ */
+  --rate-low: #FF6B62;         /* 低い */
+}
+html[data-theme="light"] {
+  --ok-text: #248A3D;
+  --ng-text: #D70015;
+  --warn-text: #C93400;
+  --strong-text: #000;
+  --chart-grid: rgba(0, 0, 0, 0.12);
+  --chart-axis: #6e6e73;
+  --chart-label: #6e6e73;
+  --chart-dim: rgba(0, 0, 0, 0.35);
+  --chart-green: #34C759;
+  --chart-blue: #007AFF;
+  --rate-ok: #34C759;
+  --rate-mid: #FF9500;
+  --rate-low: #FF3B30;
+}
+/* 旧画面のカード・文字（就活・設定の行など）。黒テーマは前に直接書いていた値と同じ。白テーマでは白い面と黒い文字 */
+:root {
+  --old-card-bg: rgba(30, 36, 46, 0.55);
+  --old-card-line: rgba(255, 255, 255, 0.16);
+  --old-card-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  --old-fg: #fff;                 /* カードの中の主な文字 */
+  --old-body-fg: #dfe3e8;         /* 本文の箱の文字 */
+  --old-muted-fg: #b9c0c9;        /* 1 行の補足 */
+  --old-link-fg: #b8dcff;         /* 次の日程など */
+  --old-fill: rgba(118, 118, 128, 0.14);
+  --old-pri1-fg: #FFB3AE; --old-pri2-fg: #FFD9A8;
+  --old-warn-title: #FFD9A8;
+  --old-row-hover: rgba(255, 255, 255, 0.06);
+}
+html[data-theme="light"] {
+  --old-card-bg: var(--surface);
+  --old-card-line: transparent;
+  --old-card-shadow: var(--shadow-group);
+  --old-fg: var(--label);
+  --old-body-fg: var(--label);
+  --old-muted-fg: var(--label-2);
+  --old-link-fg: var(--tint);
+  --old-fill: var(--fill-2);
+  --old-pri1-fg: #D70015; --old-pri2-fg: #C93400;
+  --old-warn-title: #C93400;
+  --old-row-hover: rgba(0, 0, 0, 0.04);
+}
+/* 旧画面（body.liquid-glass 系）のばね・イージング */
+body.liquid-glass {
+  --spring: cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  --ios-ease: cubic-bezier(0.32, 0.72, 0.28, 1);
+}
+
+/* =====================================================================
+   黒／白のテーマの色（--ha-*。もとはアジェンダ型ホーム用。白テーマでシェルの背景にも使う）
+   黒（既定）／白 は html[data-theme] で切り替える（その他 › 設定）
+   ===================================================================== */
+:root {
+  --ha-bg: #121315; --ha-panel: #1a1c20; --ha-panel2: #22252a; --ha-fg: #ececec; --ha-sub: #8e939b; --ha-line: #2a2d33;
+  --ha-acc: #3fb66b; --ha-acc-fg: #0c1a10; --ha-ev: rgba(91, 141, 239, 0.25); --ha-habit: rgba(63, 182, 107, 0.22);
+  --ha-class: rgba(175, 82, 222, 0.28); --ha-life: rgba(110, 116, 128, 0.2); --ha-now: #ff5d5d; --ha-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+html[data-theme="light"] {
+  --ha-bg: #f7f6f2; --ha-panel: #ffffff; --ha-panel2: #efeee8; --ha-fg: #1c1c1c; --ha-sub: #73757a; --ha-line: #e3e1da;
+  --ha-acc: #2f9e5a; --ha-acc-fg: #ffffff; --ha-ev: rgba(63, 116, 214, 0.18); --ha-habit: rgba(47, 158, 90, 0.2);
+  --ha-class: rgba(140, 70, 190, 0.2); --ha-life: rgba(120, 122, 130, 0.18); --ha-now: #e5484d; --ha-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+}
+
+/* =====================================================================
+   新しい画面（ホーム＝.home.hm.hd / .hd-soft、タブバー＝.hd-softbar、ほかのタブ＝.sft）の値
+   それぞれの画面の下だけで効く（旧画面には影響しない）
+   ===================================================================== */
+/* 動き：ばね（--spring＝少し弾む／--spring-smooth＝ほぼ弾まない。ios/home/motion.js と同じ値） */
+.home.hm.hd, .sft {
+  --spring: linear(0, 0.047, 0.162, 0.312, 0.472, 0.625, 0.76, 0.87, 0.956, 1.016, 1.055, 1.076, 1.083, 1.081, 1.072, 1.06, 1.047, 1.034, 1.022, 1.012, 1.005, 0.999, 0.996, 0.994, 0.993, 0.993, 0.994, 0.995, 0.996, 0.997, 1);
+  --spring-smooth: linear(0, 0.031, 0.107, 0.208, 0.32, 0.432, 0.538, 0.634, 0.718, 0.789, 0.847, 0.894, 0.931, 0.959, 0.979, 0.994, 1.004, 1.01, 1.013, 1.015, 1.015, 1.014, 1.013, 1.011, 1.01, 1.008, 1.006, 1.005, 1.004, 1.003, 1);
+}
+.home.hm.hd { --row-press: var(--fill-2); }
+/* 浮いた半透明の層・丸い面 */
+.hd-soft, .hd-softbar, .sft {
+  --mat-bar: rgba(52, 52, 56, 0.6);
+  --mat-edge: rgba(255, 255, 255, 0.09);
+  --mat-shadow: 0 1px 1px rgba(0, 0, 0, 0.25), 0 10px 24px rgba(0, 0, 0, 0.35), 0 28px 64px rgba(0, 0, 0, 0.4);
+  --hero-bg: linear-gradient(180deg, #222224 0%, #1A1A1C 100%);
+  --row-bg: #1C1C1E;
+  --row-bg-hover: #242426;
+}
+html[data-theme="light"] .hd-soft, html[data-theme="light"] .hd-softbar, html[data-theme="light"] .sft {
+  --mat-bar: rgba(255, 255, 255, 0.72);
+  --mat-edge: rgba(0, 0, 0, 0.06);
+  --mat-shadow: 0 1px 1px rgba(0, 0, 0, 0.04), 0 8px 20px rgba(0, 0, 0, 0.08), 0 24px 56px rgba(0, 0, 0, 0.12);
+  --hero-bg: #FFFFFF;
+  --row-bg: #FFFFFF;
+  --row-bg-hover: #FAFAFC;
+}
+/* ほかのタブだけの値（角はホームより大きめ） */
+.sft {
+  --mat-pop: rgba(44, 44, 46, 0.86);
+  --row-bg-2: #2C2C2E;
+  --r-group: 22px;
+  --r-hero: 36px;
+}
+html[data-theme="light"] .sft {
+  --mat-pop: rgba(255, 255, 255, 0.9);
+  --row-bg-2: #F2F2F7;
+}
+/* ホームの状態のカプセル（Island.jsx） */
+.hd-soft { --island-bg: rgba(44, 44, 46, 0.78); --island-fg: var(--label); --island-line: var(--mat-edge); }
+html[data-theme="light"] .hd-soft { --island-bg: rgba(255, 255, 255, 0.82); }
+/* ホームとタブバーの読みやすさ（.read-b。理由は home-read.css の先頭） */
+.hd-soft.read-b, .hd-softbar.read-b {
+  --label-2: rgba(235, 235, 245, 0.72);
+  --label-3: rgba(235, 235, 245, 0.5);
+  --tint-text: #409CFF;
+  --peek-dim: rgba(235, 235, 245, 0.86);    /* 隣の名前（JS でさらに 84% の濃さが掛かる。黒の上で 8:1 前後） */
+}
+html[data-theme="light"] .hd-soft.read-b, html[data-theme="light"] .hd-softbar.read-b {
+  --label-2: rgba(60, 60, 67, 0.78);
+  --label-3: rgba(60, 60, 67, 0.5);
+  --tint-text: #0040DD;
+  --peek-dim: rgba(60, 60, 67, 0.86);
+}
+
+/* =====================================================================
+   時間の上の色（今日の「予定」「記録」・カレンダーの印。2026-11-08）
+   Apple のカレンダー（ダークモード）と同じ考え方：種類の色を薄く敷いた面＋左端の濃い棒＋読みやすい文字
+   - --tl-X：種類の色（左端の棒・点・凡例）。背景に対して 3:1 以上（WCAG 1.4.11）
+     ライトは Apple の「コントラストを上げる」ときの色（明るい色のままでは白い背景で 3:1 に届かないため）
+   - --tl-X-text：その種類の面の上の名前。面に対して黒は 7:1 以上・白は 5:1 以上（WCAG 1.4.3 の 4.5:1 より上）。
+     黒は種類の色を白へ寄せた明るい色、白は黒へ寄せた濃い色
+   - --tl-fill / --tl-past：面の濃さ（種類の色を何 % 敷くか。過ぎた時間は薄く。文字の濃さは変えない）
+   - --tl-sub：面の上の2行目（時刻）。面に対して 4.5:1 以上
+   種類：fixed＝時間割（授業・生活の決まった時間）／event＝予定（自分で入れた予定・Google）／habit＝習慣／
+   rec＝記録（実績・勉強の計測）／free＝空き／notion＝Notion／pc＝PC を使っていた／seat＝カメラで席にいた／
+   due＝締切／meet＝人と会う／resv＝予約
+   ===================================================================== */
+:root {
+  --tl-fill: 24%;
+  --tl-past: 14%;
+  --tl-free-fill: 14%;
+  --tl-sub: rgba(235, 235, 245, 0.72);
+  --tl-page: var(--bg-grouped);   /* 時間の上の名前の後ろ（今の線を名前の幅だけ隠す）＝画面の背景 */
+  --tl-fixed: #7D7AFF;  --tl-fixed-text: #C3C2FF;
+  --tl-event: #64D2FF;  --tl-event-text: #A5E5FF;
+  --tl-habit: #BF5AF2;  --tl-habit-text: #E2B3F9;
+  --tl-rec: #8E8E93;    --tl-rec-text: #C9C9CB;
+  --tl-free: #30D158;   --tl-free-text: #8FE6A5;
+  --tl-notion: #FF375F; --tl-notion-text: #FFA7B9;
+  --tl-pc: #66D4CF;     --tl-pc-text: #A6E6E3;
+  --tl-seat: #FFD60A;   --tl-seat-text: #FFE358;
+  --tl-due: #FF9F0A;    --tl-due-text: #FFCB7B;
+  --tl-meet: #0A84FF;   --tl-meet-text: #93C9FF;
+  --tl-resv: #AC8E68;   --tl-resv-text: #D7C9B7;
+}
+html[data-theme="light"] {
+  --tl-fill: 16%;
+  --tl-past: 9%;
+  --tl-free-fill: 10%;
+  --tl-sub: rgba(60, 60, 67, 0.85);
+  --tl-page: var(--ha-bg);
+  --tl-fixed: #3634A3;  --tl-fixed-text: #3634A3;
+  --tl-event: #0071A4;  --tl-event-text: #005F8A;
+  --tl-habit: #8944AB;  --tl-habit-text: #7B3D9A;
+  --tl-rec: #6C6C70;    --tl-rec-text: #59595C;
+  --tl-free: #248A3D;   --tl-free-text: #1B662D;
+  --tl-notion: #D30F45; --tl-notion-text: #AD0C39;
+  --tl-pc: #0C817B;     --tl-pc-text: #096560;
+  --tl-seat: #B25000;   --tl-seat-text: #924200;
+  --tl-due: #C93400;    --tl-due-text: #A52B00;
+  --tl-meet: #0040DD;   --tl-meet-text: #0040DD;
+  --tl-resv: #7F6545;   --tl-resv-text: #6B553A;
+}

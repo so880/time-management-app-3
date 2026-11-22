@@ -1,4 +1,5 @@
-// ホーム（HomeIos.jsx）の部品：最近14日の折れ線。HomeIos.jsx から分けた（中身は同じ）
+// ホーム（ほかの情報）の部品：最近14日の折れ線
+// 色は tokens.css の --chart-*・--ng-text（黒テーマの値は前と同じ。白テーマでも読める濃さ）
 
 // 📈 折れ線（勉強分＝緑・習慣達成率＝青）＋ ノルマ達成✓／stop_all🛑
 function TrendChart({ data }) {
@@ -12,25 +13,27 @@ function TrendChart({ data }) {
   const studyPts = data.map((d, i) => `${xs(i)},${yStudy(d.study_min)}`).join(' ')
   const ratePts = data.filter((d) => d.habit_rate != null)
     .map((d) => `${xs(data.indexOf(d))},${yRate(d.habit_rate)}`).join(' ')
+  const goalDays = data.filter((d) => d.gate_done === true).length
+  const label = `最近${n}日（${data[0].label}〜${data[n - 1].label}）の勉強時間（最大 ${maxStudy}分）と習慣の達成率。ノルマ達成 ${goalDays}日`
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="trend-svg" role="img">
+    <svg viewBox={`0 0 ${W} ${H}`} className="trend-svg" role="img" aria-label={label}>
       {[0, 50, 100].map((p) => (
-        <line key={p} x1={PADL} x2={W - PADR} y1={yRate(p)} y2={yRate(p)} stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" />
+        <line key={p} x1={PADL} x2={W - PADR} y1={yRate(p)} y2={yRate(p)} stroke="var(--chart-grid)" strokeDasharray="3 3" />
       ))}
-      {ratePts && <polyline points={ratePts} fill="none" stroke="#64B5F6" strokeWidth="2" />}
-      <polyline points={studyPts} fill="none" stroke="#4CAF50" strokeWidth="2.5" />
+      {ratePts && <polyline points={ratePts} fill="none" stroke="var(--chart-blue)" strokeWidth="2" />}
+      <polyline points={studyPts} fill="none" stroke="var(--chart-green)" strokeWidth="2.5" />
       {data.map((d, i) => (
         <g key={d.date}>
-          <circle cx={xs(i)} cy={yStudy(d.study_min)} r="3" fill="#4CAF50" />
-          {d.habit_rate != null && <circle cx={xs(i)} cy={yRate(d.habit_rate)} r="2.5" fill="#64B5F6" />}
+          <circle cx={xs(i)} cy={yStudy(d.study_min)} r="3" fill="var(--chart-green)" />
+          {d.habit_rate != null && <circle cx={xs(i)} cy={yRate(d.habit_rate)} r="2.5" fill="var(--chart-blue)" />}
           <text x={xs(i)} y={H - 6} textAnchor="middle" fontSize="11"
-                fill={d.stopped ? '#FF6B62' : d.gate_done ? '#4CAF50' : 'rgba(255,255,255,0.35)'}>
+                fill={d.stopped ? 'var(--ng-text)' : d.gate_done ? 'var(--chart-green)' : 'var(--chart-dim)'}>
             {d.stopped ? '🛑' : d.gate_done === true ? '✓' : d.gate_done === false ? '○' : ''}
           </text>
         </g>
       ))}
-      <text x={PADL} y={H - 6} fontSize="9" fill="#9aa0a8" textAnchor="start" dy="-12">{data[0].label}</text>
-      <text x={W - PADR} y={H - 6} fontSize="9" fill="#9aa0a8" textAnchor="end" dy="-12">{data[n - 1].label}</text>
+      <text x={PADL} y={H - 6} fontSize="9" fill="var(--chart-label)" textAnchor="start" dy="-12">{data[0].label}</text>
+      <text x={W - PADR} y={H - 6} fontSize="9" fill="var(--chart-label)" textAnchor="end" dy="-12">{data[n - 1].label}</text>
     </svg>
   )
 }

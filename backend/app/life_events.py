@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models
+from . import models, schemas
 from .database import get_db
 
 router = APIRouter()
@@ -12,18 +12,18 @@ router = APIRouter()
 
 # ---------- 入力の型 ----------
 class LifeEventBody(BaseModel):
-    date: str               # "YYYY-MM-DD"
-    start: str
-    end: str
+    date: schemas.DateStr   # "YYYY-MM-DD"
+    start: schemas.HHMM
+    end: schemas.HHMM
     title: str
     category: str = "予定"
     note: str = ""          # 場所などのメモ
 
 
 class LifeEntryBody(BaseModel):
-    date: str
-    start: str
-    end: str
+    date: schemas.DateStr
+    start: schemas.HHMM
+    end: schemas.HHMM
     title: str
     category: str = "生活"
     note: str = ""
@@ -43,7 +43,7 @@ def _entry_dict(r: models.LifeEntry) -> dict:
 
 # ---------- 単発予定 ----------
 @router.get("/api/life/events")
-def list_events(date: str, db: Session = Depends(get_db)):
+def list_events(date: schemas.DateStr, db: Session = Depends(get_db)):
     rows = db.execute(
         select(models.LifeEvent).where(models.LifeEvent.date == date)
         .order_by(models.LifeEvent.start)
@@ -85,7 +85,7 @@ def toggle_event_done(event_id: int, body: EventDoneBody, db: Session = Depends(
 
 # ---------- 手入力の実績 ----------
 @router.get("/api/life/entries")
-def list_entries(date: str, db: Session = Depends(get_db)):
+def list_entries(date: schemas.DateStr, db: Session = Depends(get_db)):
     rows = db.execute(
         select(models.LifeEntry).where(models.LifeEntry.date == date)
         .order_by(models.LifeEntry.start)

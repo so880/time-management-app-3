@@ -1,4 +1,4 @@
-// iOS 風シェル（2026-11-01 夜に作り直し。iPhone 標準アプリの設計を手本にした）
+// iOS 風シェル（iPhone 標準アプリの設計を手本にしている）
 //
 // 方針（初めて使う人が説明なしで分かること）
 // - 下のタブは 5 つだけ（ホーム／今日／カレンダー／マネー／その他）。位置は固定、ドラッグや📌入替はしない
@@ -6,65 +6,60 @@
 //   ブラウザの「戻る」ボタン・Esc キーでも戻れる（history を積む）
 // - 同じタブをもう一度押すと、その画面の先頭（初期状態）に戻る（iPhone の挙動）
 // - 集中モード・ふりかえり・SOS の間はタブを隠して没入（従来どおり）
-// - 設定タブは非表示でもマウントしたまま（環境音の再生を止めないため）。習慣の通知も常時動かす
+// - 設定タブは非表示でもマウントしたまま（環境音の再生を止めないため）。習慣の通知も常時動かす（useHabitNotifier）
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useHabitNotifier } from '../lib/useHabitNotifier.js'
 import Active from '../views/Active.jsx'
-import EditPanel from '../views/EditPanel.jsx'
 import Review from '../views/Review.jsx'
 import Sos from '../views/Sos.jsx'
 import MoneyIos from '../money/MoneyIos.jsx'
-import HabitPanel from './HabitPanel.jsx'
 import HomeIos from './HomeIos.jsx'
-import JobIos from './JobIos.jsx'
-import LifeIos, { CalendarTab, RoulettePage, ScheduleEditor } from './LifeIos.jsx'
-import LockIos from './LockIos.jsx'
+import CalendarTab from './CalendarTab.jsx'
+import LifeIos from './LifeIos.jsx'
 import MoreIos, { MORE_PAGES } from './MoreIos.jsx'
-import PresenceIos from './PresenceIos.jsx'
 import SettingsIos from './SettingsIos.jsx'
+import SoftTabBar from './home/SoftTabBar.jsx'
+import { base } from './home/icons.jsx'
+import { SubHeader } from './soft/parts.jsx'
 
-// ---- タブバー用アイコン（線画 SVG） ----
-const HomeIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill={active ? 'currentColor' : 'none'}
-       stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
-    <path d="M3 10.5 12 3l9 7.5" />
-    <path d="M5 9.5V21h14V9.5" fill="none" />
+// ---- タブバー用アイコン（線画 SVG。SF Symbols 風。選択中は色だけ青に変わる＝ CSS）。共通の属性は home/icons.jsx の base（線だけ少し細く） ----
+const TAB_SVG = { ...base, strokeWidth: 1.7 }
+const HomeIcon = () => (
+  <svg {...TAB_SVG}>
+    <path d="M3.5 10.5 12 3.5l8.5 7" />
+    <path d="M5.5 9v11.5h4.5v-6h4v6h4.5V9" />
   </svg>
 )
-const DayIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill="none"
-       stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
-    <rect x="3.5" y="5" width="17" height="16" rx="3" fill={active ? 'currentColor' : 'none'} />
+const DayIcon = () => (
+  <svg {...TAB_SVG}>
+    <rect x="3.5" y="5" width="17" height="15.5" rx="3" />
     <path d="M3.5 9.5h17M8 2.8V6M16 2.8V6" />
-    <path d="M12 12.5v4M12 16.5h3" stroke={active ? '#1a1f29' : 'currentColor'} />
+    <path d="M12 12.5v3.5h3" />
   </svg>
 )
-const MonthIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill="none"
-       stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
-    <rect x="3.5" y="5" width="17" height="16" rx="3" fill={active ? 'currentColor' : 'none'} />
+const MonthIcon = () => (
+  <svg {...TAB_SVG}>
+    <rect x="3.5" y="5" width="17" height="15.5" rx="3" />
     <path d="M3.5 9.5h17M8 2.8V6M16 2.8V6" />
-    <path d="M7.5 13h3M13.5 13h3M7.5 17h3M13.5 17h3" stroke={active ? '#1a1f29' : 'currentColor'} />
+    <path d="M7.5 13h2M11 13h2M14.5 13h2M7.5 16.5h2M11 16.5h2" />
   </svg>
 )
-const YenIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill="none"
-       stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
-    <circle cx="12" cy="12" r="9.2" fill={active ? 'currentColor' : 'none'} />
-    <path d="M8.5 7.5 12 12.2 15.5 7.5M12 12.2V17M9.2 13.4h5.6M9.2 15.6h5.6"
-          stroke={active ? '#1a1f29' : 'currentColor'} />
+const YenIcon = () => (
+  <svg {...TAB_SVG}>
+    <circle cx="12" cy="12" r="8.8" />
+    <path d="M8.8 7.5 12 12l3.2-4.5M12 12v5M9.3 13.2h5.4M9.3 15.3h5.4" />
   </svg>
 )
-const MoreIcon = ({ active }) => (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-    <circle cx="12" cy="12" r="9.2" fill={active ? 'currentColor' : 'none'} />
-    <circle cx="7.5" cy="12" r="1.4" fill={active ? '#1a1f29' : 'currentColor'} stroke="none" />
-    <circle cx="12" cy="12" r="1.4" fill={active ? '#1a1f29' : 'currentColor'} stroke="none" />
-    <circle cx="16.5" cy="12" r="1.4" fill={active ? '#1a1f29' : 'currentColor'} stroke="none" />
+const MoreIcon = () => (
+  <svg {...TAB_SVG}>
+    <circle cx="12" cy="12" r="8.8" />
+    <circle cx="8" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="16" cy="12" r="1.1" fill="currentColor" stroke="none" />
   </svg>
 )
-
-// タブは 5 つ固定。名前は「中身がそのまま分かる言葉」
-export const TABS = [
+// タブは 5 つ固定。名前は「中身がそのまま分かる言葉」。下のタブバーは Safari 風の浮いたバー（SoftTabBar）
+const TABS = [
   { id: 'home', label: 'ホーム', Icon: HomeIcon },
   { id: 'life', label: '今日', Icon: DayIcon },
   { id: 'cal', label: 'カレンダー', Icon: MonthIcon },
@@ -72,22 +67,16 @@ export const TABS = [
   { id: 'more', label: 'その他', Icon: MoreIcon },
 ]
 
-// 画面上部の「‹ 戻る ＋ タイトル」（その他から開いた画面すべてに共通）
-export function PageHeader({ title, backLabel, onBack, right }) {
-  return (
-    <div className="pg-header">
-      <button type="button" className="pg-back" onClick={onBack} aria-label="戻る">
-        <span className="pg-chev">‹</span>{backLabel || '戻る'}
-      </button>
-      <div className="pg-title">{title}</div>
-      <div className="pg-right">{right}</div>
-    </div>
-  )
+function initialTab() {
+  if (typeof window === 'undefined') return 'home'
+  const t = new URLSearchParams(window.location.search).get('tab')
+  return TABS.some((x) => x.id === t) ? t : 'home'
 }
 
 function IosShell({ settings, state, logs, compactMode, setCompactMode,
                     onSettingsChange, onStateChange, onLogsChanged, showToast }) {
-  const [tab, setTab] = useState('home')
+  // ?tab=life などで最初に開くタブを選べる（確認用。無ければホーム）
+  const [tab, setTab] = useState(initialTab)
   // 同じタブをもう一度押したときだけ +1 → 子画面が初期状態（先頭・今日）に戻る
   const [resetTicks, setResetTicks] = useState({})
   // 🗓 カレンダーで日付をタップ → 「今日」タブでその日を開く
@@ -95,14 +84,15 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
   // その他から開いた画面のスタック（['job', 'presence', ...]）。history と同期する
   const [stack, setStack] = useState([])
   const [kbHelp, setKbHelp] = useState(false)
-  const tabRef = useRef('home')
+  useHabitNotifier(settings)   // 🔁 習慣の開始通知（画面には何も出さない。どのタブでも動く）
+  const tabRef = useRef(tab)
   const stackRef = useRef([])
   stackRef.current = stack
 
   const page = state.page ?? 'dashboard'
   const inFlow = page !== 'dashboard' // 集中モード・ふりかえり・SOS 中はタブより優先
 
-  // ◐ テーマ（黒／白）：設定 ui_theme を html[data-theme] に反映（CSS 変数で色が変わる。2026-11-03）
+  // ◐ テーマ（黒／白）：設定 ui_theme を html[data-theme] に反映（CSS 変数で色が変わる）
   useEffect(() => {
     const t = settings?.ui_theme === 'light' ? 'light' : 'dark'
     document.documentElement.dataset.theme = t
@@ -164,6 +154,12 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
     push(id)
   }, [push, selectTab])
 
+  // 🗓 カレンダーで日付を押す → 「今日」タブでその日を開く（タブの切り替えは selectTab と同じ）
+  const openDay = useCallback((d) => {
+    setLifeJump((j) => ({ date: d, tick: j.tick + 1 }))
+    selectTab('life')
+  }, [selectTab])
+
   // ---- ⌨️ キーボード：1〜5=タブ / ?=ヘルプ / Esc=戻る・閉じる / ←→・T は表示中のタブへ ----
   useEffect(() => {
     const onKey = (e) => {
@@ -186,48 +182,24 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [kbHelp, pop, selectTab])
-  useEffect(() => {
-    const h = () => setKbHelp(true)
-    window.addEventListener('fc-kb-open', h)
-    return () => window.removeEventListener('fc-kb-open', h)
-  }, [])
 
-  // ---- その他 › 各画面の中身 ----
-  const renderSub = (id) => {
-    const common = { settings, onSettingsChange, showToast }
-    switch (id) {
-      case 'job': return <JobIos showToast={showToast} resetTick={0} />
-      case 'lock': return <LockIos showToast={showToast} />
-      case 'habits': return <HabitPanel {...common} part="habits" />
-      case 'gate': return <HabitPanel {...common} part="gate" />
-      case 'presence': return <PresenceIos showToast={showToast} />
-      case 'roulette': return <RoulettePage showToast={showToast} />
-      case 'timetable': return <ScheduleEditor showToast={showToast} />
-      case 'refresh': return <EditPanel {...common} only="refresh" />
-      case 'goals': return <EditPanel {...common} only="goals" />
-      case 'duration': return <EditPanel {...common} only="duration" />
-      case 'routine': return <EditPanel {...common} only="routine" />
-      case 'gameblock': return <EditPanel {...common} only="gameblock" />
-      case 'bgurl': return <EditPanel {...common} only="bgurl" />
-      case 'settings': return null // 常時マウント（下）
-      default: return null
-    }
-  }
+  // ---- その他 › 各画面の中身（MoreIos.jsx の MORE_PAGES[id].render） ----
+  const renderSub = (id) => MORE_PAGES[id]?.render?.({ settings, onSettingsChange, showToast }) ?? null
   const top = stack[stack.length - 1] || null
   const backLabel = stack.length > 1 ? (MORE_PAGES[stack[stack.length - 2]]?.label ?? '戻る') : 'その他'
 
   return (
-    <div className="ios-shell">
+    <div className="ios-shell soft-nav">
       <div className="ios-content">
         {inFlow && (
           <div key={page} className="page-anim tab-pane">
             {page === 'active' ? (
-              <Active state={state} compactMode={compactMode}
+              <Active state={state} compactMode={compactMode} showToast={showToast}
                       setCompactMode={setCompactMode} onStateChange={onStateChange} />
             ) : page === 'review' ? (
-              <Review state={state} onStateChange={onStateChange} onLogsChanged={onLogsChanged} />
+              <Review state={state} onStateChange={onStateChange} onLogsChanged={onLogsChanged} showToast={showToast} />
             ) : (
-              <Sos state={state} onStateChange={onStateChange} />
+              <Sos state={state} onStateChange={onStateChange} showToast={showToast} />
             )}
           </div>
         )}
@@ -250,12 +222,7 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
         <div className="tab-pane" hidden={inFlow || tab !== 'cal'}>
           <CalendarTab key={`c${resetTicks.cal ?? 0}`}
                        settings={settings} onSettingsChange={onSettingsChange} showToast={showToast}
-                       onOpenDay={(d) => {
-                         setLifeJump((j) => ({ date: d, tick: j.tick + 1 }))
-                         setTab('life')
-                         tabRef.current = 'life'
-                         window.scrollTo({ top: 0 })
-                       }} />
+                       onOpenDay={openDay} />
         </div>
         <div className="tab-pane" hidden={inFlow || tab !== 'money'}>
           <MoneyIos key={`m${resetTicks.money ?? 0}`}
@@ -263,55 +230,42 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
                     resetTick={resetTicks.money ?? 0} />
         </div>
 
-        {/* その他：一覧 ⇄ 各画面（スタック） */}
-        <div className="tab-pane" hidden={inFlow || tab !== 'more'}>
-          <div hidden={stack.length > 0}>
+        {/* その他：一覧 ⇄ 各画面（スタック）。設定（環境音）は止めないため常時マウント（表示だけ切替） */}
+        <div className="tab-pane osf-pane" hidden={inFlow || tab !== 'more'}>
+          <div className="osf-side" hidden={stack.length > 0}>
             <MoreIos onOpen={push} settings={settings} onKbHelp={() => setKbHelp(true)} />
           </div>
-          {top && top !== 'settings' && (
-            <div key={`${top}-${stack.length}`} className="page-anim sub-page">
-              <PageHeader title={MORE_PAGES[top]?.label ?? ''} backLabel={backLabel} onBack={pop} />
-              {renderSub(top)}
+          <div className="osf-detail" hidden={!top}>
+            {top && top !== 'settings' && (
+              <div key={`${top}-${stack.length}`} className="page-anim sub-page sft sft-sub">
+                <SubHeader title={MORE_PAGES[top]?.label ?? ''} backLabel={backLabel} onBack={pop} />
+                {renderSub(top)}
+              </div>
+            )}
+            <div hidden={top !== 'settings'} className="sub-page sft sft-sub">
+              {top === 'settings' && <SubHeader title="設定" backLabel={backLabel} onBack={pop} />}
+              <SettingsIos settings={settings} logs={logs}
+                           onSettingsChange={onSettingsChange} onStateChange={onStateChange}
+                           onLogsChanged={onLogsChanged} showToast={showToast} />
             </div>
-          )}
-          {/* 設定は環境音を止めないため常時マウント（表示だけ切替） */}
-          <div hidden={top !== 'settings'} className="sub-page">
-            {top === 'settings' && <PageHeader title="設定" backLabel={backLabel} onBack={pop} />}
-            <SettingsIos settings={settings} logs={logs}
-                         onSettingsChange={onSettingsChange} onStateChange={onStateChange}
-                         onLogsChanged={onLogsChanged} showToast={showToast} />
           </div>
         </div>
-        {/* 🔔 習慣の開始通知（画面には何も出さない。どのタブでも動く） */}
-        <HabitPanel settings={settings} onSettingsChange={onSettingsChange} showToast={showToast} part="notify" />
       </div>
 
       {kbHelp && (
-        <div className="kb-help" onClick={() => setKbHelp(false)}>
+        <div className="kb-help" onClick={() => setKbHelp(false)} role="dialog" aria-modal="true" aria-label="キーボード操作">
           <div className="kb-help-box" onClick={(e) => e.stopPropagation()}>
             <div className="w-label">⌨️ キーボード操作</div>
             <div className="kb-row"><kbd>1</kbd>〜<kbd>5</kbd> タブ切替（ホーム／今日／カレンダー／マネー／その他）</div>
             <div className="kb-row"><kbd>←</kbd><kbd>→</kbd> 今日＝前日/翌日・カレンダー＝前月/翌月</div>
             <div className="kb-row"><kbd>T</kbd> 今日（今月）へ戻る</div>
             <div className="kb-row"><kbd>Esc</kbd> 前の画面へ戻る／このヘルプを閉じる　<kbd>?</kbd> このヘルプ</div>
-            <div className="caption" style={{ marginTop: 6 }}>入力欄にカーソルがあるときは無効（普通に文字が打てます）</div>
+            <div className="caption u-mt6">入力欄にカーソルがあるときは無効（普通に文字が打てます）</div>
           </div>
         </div>
       )}
 
-      {!inFlow && (
-        <nav className="ios-tabbar" aria-label="メインタブ">
-          {TABS.map(({ id, label, Icon }) => (
-            <button key={id} type="button"
-                    className={'ios-tab' + (tab === id ? ' active' : '')}
-                    aria-current={tab === id ? 'page' : undefined}
-                    onClick={() => selectTab(id)}>
-              <Icon active={tab === id} />
-              <span className="t-label">{label}</span>
-            </button>
-          ))}
-        </nav>
-      )}
+      {!inFlow && <SoftTabBar tabs={TABS} tab={tab} onSelect={selectTab} />}
     </div>
   )
 }

@@ -1,6 +1,8 @@
 // 💰 未分類（その他）の仕分け。MoneyIos.jsx から分けた（props・動作は同じ）
 import * as api from '../api.js'
+import { errorText } from '../lib/useAsyncAction.js'
 import { yen } from './logic.js'
+import { ToolPanel } from './parts.jsx'
 
 /* ---------- 🧹 未分類の仕分け（「その他」をタップで高速分類） ---------- */
 function SortUncategorized({ entries, cats, onChanged, showToast }) {
@@ -9,11 +11,8 @@ function SortUncategorized({ entries, cats, onChanged, showToast }) {
     .sort((a, b) => (a.date < b.date ? 1 : -1))
   if (targets.length === 0) return null
   return (
-    <details className="ios-widget" style={{ marginBottom: 12 }}>
-      <summary className="w-label" style={{ cursor: 'pointer' }}>
-        🧹 未分類の仕分け（{targets.length}件）— タップするだけ
-      </summary>
-      <div className="caption" style={{ margin: '6px 0' }}>
+    <ToolPanel label="未分類の仕分け">
+      <div className="caption u-my6">
         自動取り込みで「その他」になった記録です。カテゴリをタップすると即保存され、
         <strong>同じお店は次回から自動で正しく分類</strong>されます（Amazonは下の「📦突き合わせ」が便利）。
       </div>
@@ -31,14 +30,14 @@ function SortUncategorized({ entries, cats, onChanged, showToast }) {
                         try {
                           await api.patchMoneyEntry(e.id, { category: c })
                           onChanged()
-                        } catch (err) { showToast('⚠️ ' + err.message) }
+                        } catch (err) { showToast(errorText(err)) }
                       }}>{c}</button>
             ))}
           </div>
         </div>
       ))}
       {targets.length > 30 && <div className="caption">まず30件を表示中（仕分けると次が出ます）</div>}
-    </details>
+    </ToolPanel>
   )
 }
 

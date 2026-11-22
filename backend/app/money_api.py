@@ -2,28 +2,28 @@
 
 - 記録（支出/サブスク/欲しい物）のCRUD・一括登録（CSV取り込み用）
 - 簡易判定・欲しい物評価（旧 logic.js の judgeSimple / judgeWish を移植）
-- AI判定（旧 ai.js を移植。キーはSQLiteに保存し、バックエンドが Gemini を呼ぶ）
+- AI判定（旧 ai.js を移植。キーはSQLiteに保存し、バックエンドが Gemini を呼ぶ：ai_client.call_ai）
 - ikaseru互換バックアップJSONの取り込み・書き出し（旧データの引き継ぎ）
 設定は settings テーブルの money_* キーに保存する。
 """
 import json
-import time
-import urllib.request
-from datetime import date as date_cls
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import crud, models
+from . import clock, crud, models
+from .ai_client import DEFAULT_AI_MODEL, ai_model_name, call_ai, extract_json
 from .database import get_db
+from .money_core import DupCounter, monthly_of
+from .money_rules import AMAZON_MATCHED_PREFIX, is_amazon
 
 router = APIRouter()
 
 DEFAULT_CATS = ["食費", "外食", "日用品", "交通", "勉強・自己投資", "趣味・娯楽",
                 "衣服", "健康・医療", "交際費", "固定費", "その他"]
-VALIDITY_LABEL = {"high": "高", "fair": "適正", "low": "安", "unrated": "未判定"}
 REC_LABEL = {"buy": "買ってよい", "consider": "要検討", "hold": "今は見送り"}
 USAGE_LABEL = {"daily": "ほぼ毎日", "weekly": "週に数回", "monthly": "月に数回", "rare": "ほとんど使っていない"}
 NEED_LABEL = {"high": "高い・必要", "mid": "ふつう", "low": "低い・欲しいだけ"}
@@ -38,28 +38,16 @@ def yen(n) -> str:
     return "¥" + f"{round(n):,}"
 
 
-DEFAULT_AI_MODEL = "gemini-3.5-flash-lite"   # 無料枠で使える軽量モデル（gemini-2.0-flash は 2026-06 に提供終了）
-# 提供終了したモデル名が設定に残っていたら既定に置き換える（公式 Models ページ 2026-10 時点）
-RETIRED_AI_MODELS = ("gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.0-flash-001", "gemini-2.0-flash-lite-001",
-                     "gemini-1.5-flash", "gemini-1.5-pro", "gemini-3-pro-preview", "gemini-3.1-flash-lite-preview")
-
-
 def ensure_money_defaults(db: Session) -> None:
     """money_* 設定キーの欠損補完（初回起動時）"""
-    settings = crud.get_all_settings(db)
-    changed = False
-    for key, default in (
+    if crud.ensure_defaults(db, (
         ("money_categories", DEFAULT_CATS),
         ("money_allowance", None),
         ("money_api_key", ""),
         ("money_ai_model", DEFAULT_AI_MODEL),
         ("money_ai_enabled", False),
         ("money_shopmap", {}),
-    ):
-        if key not in settings:
-            crud.set_setting(db, key, default)
-            changed = True
-    if changed:
+    )):
         db.commit()
 
 
@@ -83,13 +71,6 @@ def entry_dict(r: models.MoneyEntry) -> dict:
 
 def all_entries(db: Session) -> list[models.MoneyEntry]:
     return db.execute(select(models.MoneyEntry)).scalars().all()
-
-
-def monthly_of(r: models.MoneyEntry) -> float:
-    """サブスクは月あたり額に換算（旧 monthlyOf）"""
-    if r.kind == "sub" and (r.plan_months or 0) > 0:
-        return r.amount / r.plan_months
-    return r.amount
 
 
 # ---------- 簡易判定（旧 judgeSimple の移植） ----------
@@ -117,10 +98,10 @@ def _judgement_text(category: str, is_sub: bool, value: float,
 
 def judge_simple(db: Session, entry: models.MoneyEntry) -> tuple[str, str]:
     is_sub = entry.kind == "sub"
-    value = entry.amount / (entry.plan_months or 1) if is_sub else entry.amount
+    value = monthly_of(entry)
     past = [e for e in all_entries(db)
             if e.kind == entry.kind and e.category == entry.category and e.id != entry.id]
-    vals = [e.amount / (e.plan_months or 1) if e.kind == "sub" else e.amount for e in past]
+    vals = [monthly_of(e) for e in past]
     avg = (sum(vals) / len(vals)) if vals else 0.0
     return _judgement_text(entry.category, is_sub, value, len(past), avg)
 
@@ -136,7 +117,7 @@ class JudgeCache:
     def __init__(self, db: Session):
         self.stats: dict[tuple, list] = {}  # (kind, category) -> [count, total]
         for e in all_entries(db):
-            v = e.amount / (e.plan_months or 1) if e.kind == "sub" else e.amount
+            v = monthly_of(e)
             s = self.stats.setdefault((e.kind, e.category), [0, 0.0])
             s[0] += 1
             s[1] += v
@@ -144,7 +125,7 @@ class JudgeCache:
     def judge_and_add(self, row: models.MoneyEntry) -> None:
         """row に判定を書き込み、集計にも加える（DBアクセスなし）"""
         is_sub = row.kind == "sub"
-        value = row.amount / (row.plan_months or 1) if is_sub else row.amount
+        value = monthly_of(row)
         s = self.stats.setdefault((row.kind, row.category), [0, 0.0])
         count, total = s[0], s[1]
         avg = (total / count) if count else 0.0
@@ -187,8 +168,8 @@ def apply_judgement(db: Session, row: models.MoneyEntry) -> None:
 
 # ---------- 入力の型 ----------
 class EntryBody(BaseModel):
-    kind: str                       # spend / sub / wish
-    date: str
+    kind: Literal["spend", "sub", "wish"]
+    date: str = ""                  # "YYYY-MM-DD"。空なら今日
     amount: float
     category: str
     detail: str = ""
@@ -200,6 +181,14 @@ class EntryBody(BaseModel):
     wantLevel: int | None = None
     ownedSimilar: str = ""
     betterPoint: str = ""
+
+    @field_validator("date")
+    @classmethod
+    def _check_date(cls, v: str) -> str:
+        v = (v or "").strip()
+        if v and (len(v) != 10 or clock.parse_date(v) is None):
+            raise ValueError("日付は YYYY-MM-DD の形で入力してください")
+        return v
 
 
 class PatchBody(BaseModel):
@@ -243,7 +232,7 @@ def create_entry(body: EntryBody, db: Session = Depends(get_db)):
     if body.kind == "wish" and not body.detail.strip():
         raise HTTPException(status_code=400, detail="欲しいものの名前を入力してください")
     row = models.MoneyEntry(
-        kind=body.kind, date=body.date or date_cls.today().isoformat(),
+        kind=body.kind, date=body.date or clock.today_str(),
         amount=body.amount, category=body.category, detail=body.detail.strip(),
         satisfaction=body.satisfaction if body.kind == "spend" else None,
         plan_months=body.planMonths if body.kind == "sub" else None,
@@ -254,7 +243,7 @@ def create_entry(body: EntryBody, db: Session = Depends(get_db)):
         want_level=body.wantLevel if body.kind == "wish" else None,
         owned_similar=body.ownedSimilar if body.kind == "wish" else "",
         better_point=body.betterPoint if body.kind == "wish" else "",
-        created_at=time.time() * 1000,
+        created_at=clock.timestamp() * 1000,
     )
     db.add(row)
     db.flush()
@@ -280,16 +269,19 @@ def patch_entry(entry_id: int, body: PatchBody, db: Session = Depends(get_db)):
         row.sat_log = json.dumps(log, ensure_ascii=False)
     if body.category is not None and body.category != row.category:
         # 店名→カテゴリを学習（自動取り込みの精度が上がる）。
-        # Amazonは商品ごとに中身が違うため学習しない。
-        import re as _re
+        # Amazonは商品ごとに中身が違うため学習しない（money_rules.is_amazon。全角の ＡＭＡＺＯＮ も含む）。
         old_detail = (row.detail or "").strip()
         row.category = body.category
-        if old_detail and not _re.search(r"amazon|アマゾン|amzn", old_detail, _re.I):
+        if old_detail and not is_amazon(old_detail):
             settings = crud.get_all_settings(db)
             shopmap = settings.get("money_shopmap") or {}
             shopmap[old_detail] = body.category
             crud.set_setting(db, "money_shopmap", shopmap)
     if body.detail is not None:
+        # Amazon の注文との突き合わせ（内容を「Amazon: 商品名」にする）は、元の内容を1回だけ残す（取り消しで戻す）
+        new_matched = body.detail.startswith(AMAZON_MATCHED_PREFIX)
+        if new_matched and not (row.detail or "").startswith(AMAZON_MATCHED_PREFIX) and row.original_detail is None:
+            row.original_detail = row.detail or ""
         row.detail = body.detail
     if body.amount is not None and body.amount > 0:
         row.amount = body.amount
@@ -304,11 +296,11 @@ def buy_wish(entry_id: int, db: Session = Depends(get_db)):
     if row is None or row.kind != "wish":
         raise HTTPException(status_code=404, detail="欲しい物が見つかりません")
     row.kind = "spend"
-    row.date = date_cls.today().isoformat()
+    row.date = clock.today_str()
     row.satisfaction = None
     row.plan_months = None
     row.recommendation = None
-    row.created_at = time.time() * 1000
+    row.created_at = clock.timestamp() * 1000
     apply_judgement(db, row)
     db.commit()
     return entry_dict(row)
@@ -323,15 +315,6 @@ def delete_entry(entry_id: int, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
-def _dup_key(date: str, amount, detail) -> str:
-    """重複判定用のキー（フロント csv.js の normKey と同じ考え方）。
-    内容は全半角・空白・大文字小文字の揺れを吸収して比較する。"""
-    import unicodedata
-    d = unicodedata.normalize("NFKC", str(detail or "")).strip().lower()
-    d = " ".join(d.split())
-    return f"{date}|{float(amount)}|{d}"
-
-
 @router.post("/api/money/entries/bulk")
 def bulk_create(body: BulkBody, db: Session = Depends(get_db)):
     """CSV取り込みの一括登録。店名→カテゴリの学習（shopMap）も更新する。
@@ -340,26 +323,22 @@ def bulk_create(body: BulkBody, db: Session = Depends(get_db)):
     （期間の重なるCSVをいつ何度取り込んでも二重計上されない保険）。
     件数つきで数えるので、同じ日に同額同店で複数回買った記録は正しく残る。
     """
-    from collections import Counter
     settings = crud.get_all_settings(db)
     shopmap = settings.get("money_shopmap") or {}
-    existing = Counter(_dup_key(e.date, e.amount, e.detail)
-                       for e in all_entries(db) if e.kind == "spend")
+    existing = DupCounter(all_entries(db))
     judge = JudgeCache(db)  # 判定は集計キャッシュで高速に（1件ごとの全件読み直しをしない）
     added = 0
     skipped = 0
     for it in body.items:
         if it.amount is None or it.amount <= 0:
             continue
-        key = _dup_key(it.date, it.amount, it.detail)
-        if existing[key] > 0:
-            existing[key] -= 1
+        if existing.already(it.date, it.amount, it.detail):
             skipped += 1
             continue
         row = models.MoneyEntry(
             kind="spend", date=it.date, amount=it.amount,
             category=it.category, detail=it.detail,
-            created_at=time.time() * 1000, source="import",
+            created_at=clock.timestamp() * 1000, source="import",
         )
         judge.judge_and_add(row)
         db.add(row)
@@ -375,13 +354,14 @@ def bulk_create(body: BulkBody, db: Session = Depends(get_db)):
 def reset_amazon_enrichment(db: Session = Depends(get_db)):
     """📦突き合わせで付けた商品名・カテゴリを一括で取り消す。
 
-    金額・日付・記録そのものは残し、内容を「AMAZON.CO.JP」・カテゴリを
-    「その他」に戻す（正確なデータが揃ってからやり直すための機能）。
+    金額・日付・記録そのものは残し、内容を書き換える前の内容（original_detail。分からない古い記録は
+    「AMAZON.CO.JP」）・カテゴリを「その他」に戻す（正確なデータが揃ってからやり直すための機能）。
     """
     n = 0
     for r in all_entries(db):
-        if r.kind == "spend" and (r.detail or "").startswith("Amazon: "):
-            r.detail = "AMAZON.CO.JP"
+        if r.kind == "spend" and (r.detail or "").startswith(AMAZON_MATCHED_PREFIX):
+            r.detail = r.original_detail if r.original_detail else "AMAZON.CO.JP"
+            r.original_detail = None
             r.category = "その他"
             n += 1
     db.commit()
@@ -425,7 +405,7 @@ def import_backup(obj: dict, db: Session = Depends(get_db)):
             continue
         db.add(models.MoneyEntry(
             kind=str(e.get("kind") or "spend"),
-            date=str(e.get("date") or date_cls.today().isoformat()),
+            date=str(e.get("date") or clock.today_str()),
             amount=float(e.get("amount") or 0),
             category=str(e.get("category") or "その他"),
             detail=str(e.get("detail") or ""),
@@ -465,12 +445,11 @@ def import_backup(obj: dict, db: Session = Depends(get_db)):
 @router.get("/api/money/backup/export")
 def export_backup(db: Session = Depends(get_db)):
     """ikaseru互換のバックアップJSONを返す（旧アプリでも読める）"""
-    from datetime import datetime
     settings = crud.get_all_settings(db)
     return {
         "app": "ikaseru",
         "version": 2,
-        "exportedAt": datetime.now().isoformat(),
+        "exportedAt": clock.now().isoformat(),
         "entries": [entry_dict(r) for r in all_entries(db)],
         "cats": settings.get("money_categories") or DEFAULT_CATS,
         "settings": {
@@ -484,122 +463,46 @@ def export_backup(db: Session = Depends(get_db)):
     }
 
 
-# ---------- AI判定（バックエンドが Gemini を呼ぶ。2026-09 に Anthropic から切替） ----------
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-
-
-def ai_model_name(settings: dict) -> str:
-    """設定のモデル名。旧 Anthropic 名（claude-…）が残っていれば既定の Gemini に置き換える"""
-    m = (settings.get("money_ai_model") or "").strip()
-    if not m or m.startswith("claude") or m in RETIRED_AI_MODELS or m.startswith("gemini-1.") or m.startswith("gemini-2.0"):
-        return DEFAULT_AI_MODEL
-    return m
-
-
-def call_ai(db: Session, system_text: str, user_text: str, max_tokens: int = 500,
-            model: str | None = None) -> str:
-    """Gemini generateContent（REST）を呼んで本文テキストを返す。キーは money_api_key（Gemini のキー）。
-    model を渡すと設定のモデルより優先する（解除の審査はモデルを固定するため）"""
-    settings = crud.get_all_settings(db)
-    api_key = (settings.get("money_api_key") or "").strip()
-    if not api_key:
-        raise HTTPException(status_code=400,
-                            detail="Gemini の APIキーが未設定です（マネー › 🤖 AI判定の設定 で保存）")
-    model = model or ai_model_name(settings)
-    body = json.dumps({
-        "system_instruction": {"parts": [{"text": system_text}]},
-        "contents": [{"role": "user", "parts": [{"text": user_text}]}],
-        "generationConfig": {"maxOutputTokens": max_tokens},
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        GEMINI_URL.format(model=model), data=body,
-        headers={"content-type": "application/json", "x-goog-api-key": api_key},
-        method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=60) as res:
-            data = json.load(res)
-    except urllib.error.HTTPError as e:
-        hint = ""
-        if e.code == 404:
-            hint = f"（モデル名「{model}」が見つかりません。モデル欄を空にすると既定 {DEFAULT_AI_MODEL} を使います）"
-        elif e.code in (400, 401, 403):
-            hint = "（キーが無効か、権限・請求の設定の問題です。AI Studio で作った AQ./AIza のキーをそのまま貼ってください）"
-        elif e.code == 429:
-            hint = "（回数の上限です。しばらく待ってから再試行）"
-        raise HTTPException(status_code=502,
-                            detail=f"Gemini APIエラー({e.code}){hint} {e.read()[:200].decode('utf-8', 'ignore')}")
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"接続に失敗しました: {e}")
-    try:
-        parts = data["candidates"][0]["content"]["parts"]
-        return "".join(str(p.get("text", "")) for p in parts)
-    except (KeyError, IndexError, TypeError):
-        return ""
-
-
-call_claude = call_ai   # 互換用（旧名で呼んでいる箇所のため）
-
-
-def extract_json(text: str):
-    import re
-    m = re.search(r"\{[\s\S]*\}", text or "")
-    if not m:
-        return None
-    try:
-        return json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
-
-
+# ---------- AI判定（バックエンドが Gemini を呼ぶ：ai_client。2026-09 に Anthropic から切替） ----------
 @router.post("/api/money/ai/test")
 def ai_test(db: Session = Depends(get_db)):
-    text = call_claude(db, "テストです。", "接続テストです。「OK」とだけ返してください。", 20)
+    text = call_ai(db, "テストです。", "接続テストです。「OK」とだけ返してください。", 20)
     return {"ok": True, "text": text}
 
 
-@router.post("/api/money/ai/judge/{entry_id}")
-def ai_judge(entry_id: int, db: Session = Depends(get_db)):
-    """記録1件のAI判定（失敗時はHTTPエラー。フロントは簡易判定のまま続行する）"""
-    row = db.get(models.MoneyEntry, entry_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="記録が見つかりません")
+def _wish_prompt(db: Session, row: models.MoneyEntry) -> str:
+    """欲しい物の評価をAIに頼む文（答えは recommendation と advice の JSON）"""
+    lines = ["欲しい物の評価をお願いします:",
+             f"- 名前: {row.detail or '（名前なし）'}",
+             f"- 値段: {yen(row.amount)}",
+             f"- カテゴリ: {row.category}",
+             f"- 必要度: {NEED_LABEL.get(row.need or '', row.need)}"]
+    if row.want_level:
+        lines.append(f"- どれくらい欲しいか: {row.want_level}/5")
+    if row.reason:
+        lines.append(f"- 欲しい理由: {row.reason}")
+    if row.owned_similar:
+        lines.append(f"- 似ていて既に持っている物: {row.owned_similar}")
+    if row.better_point:
+        lines.append(f"- 欲しい物のどこが良いか: {row.better_point}")
+    past = [e for e in all_entries(db) if e.kind == "spend" and e.category == row.category]
+    if past:
+        avg = sum(e.amount for e in past) / len(past)
+        lines.append(f"- 参考: 同カテゴリの通常支出の平均は {yen(avg)}（{len(past)}件）")
+    lines.append("")
+    lines.append("buy（買ってよい）/ consider（要検討）/ hold（今は見送り）のどれかで結論を出し、"
+                 "理由と「いつ買うべきかの目安」を含む前向きなアドバイスを書いてください。")
+    lines.append('出力は次のJSONのみ: {"recommendation":"buy または consider または hold","advice":"140字以内の日本語"}')
+    return "\n".join(lines)
 
-    lines = []
-    if row.kind == "wish":
-        lines.append("欲しい物の評価をお願いします:")
-        lines.append(f"- 名前: {row.detail or '（名前なし）'}")
-        lines.append(f"- 値段: {yen(row.amount)}")
-        lines.append(f"- カテゴリ: {row.category}")
-        lines.append(f"- 必要度: {NEED_LABEL.get(row.need or '', row.need)}")
-        if row.want_level:
-            lines.append(f"- どれくらい欲しいか: {row.want_level}/5")
-        if row.reason:
-            lines.append(f"- 欲しい理由: {row.reason}")
-        if row.owned_similar:
-            lines.append(f"- 似ていて既に持っている物: {row.owned_similar}")
-        if row.better_point:
-            lines.append(f"- 欲しい物のどこが良いか: {row.better_point}")
-        past = [e for e in all_entries(db) if e.kind == "spend" and e.category == row.category]
-        if past:
-            avg = sum(e.amount for e in past) / len(past)
-            lines.append(f"- 参考: 同カテゴリの通常支出の平均は {yen(avg)}（{len(past)}件）")
-        lines.append("")
-        lines.append("buy（買ってよい）/ consider（要検討）/ hold（今は見送り）のどれかで結論を出し、"
-                     "理由と「いつ買うべきかの目安」を含む前向きなアドバイスを書いてください。")
-        lines.append('出力は次のJSONのみ: {"recommendation":"buy または consider または hold","advice":"140字以内の日本語"}')
-        j = extract_json(call_claude(db, AI_SYSTEM, "\n".join(lines), 400))
-        if j and j.get("recommendation") in REC_LABEL and j.get("advice"):
-            row.recommendation = j["recommendation"]
-            row.advice = str(j["advice"])
-            row.method = "ai"
-            db.commit()
-        return entry_dict(row)
 
+def _spend_prompt(db: Session, row: models.MoneyEntry) -> str:
+    """通常の支出・固定費の妥当性をAIに頼む文（答えは validity と advice の JSON）"""
     is_sub = row.kind == "sub"
-    lines.append("判定対象の記録:")
-    lines.append("- 種類: " + ("固定費・サブスク" if is_sub else "通常の支出"))
+    lines = ["判定対象の記録:",
+             "- 種類: " + ("固定費・サブスク" if is_sub else "通常の支出")]
     if is_sub:
-        lines.append(f"- 支払額: {yen(row.amount)}（{row.plan_months}ヶ月プラン → 月あたり {yen(row.amount / (row.plan_months or 1))}）")
+        lines.append(f"- 支払額: {yen(row.amount)}（{row.plan_months}ヶ月プラン → 月あたり {yen(monthly_of(row))}）")
         if row.reason:
             lines.append(f"- 契約理由: {row.reason}")
         if row.usage:
@@ -619,7 +522,7 @@ def ai_judge(entry_id: int, db: Session = Depends(get_db)):
     if past:
         lines.append(f"同じカテゴリの過去の記録（最新{len(past)}件）:")
         for e in past:
-            v = f"{yen(e.amount / (e.plan_months or 1))}/月" if e.kind == "sub" else yen(e.amount)
+            v = f"{yen(monthly_of(e))}/月" if e.kind == "sub" else yen(e.amount)
             sat = f"（満足感{e.satisfaction}）" if e.satisfaction is not None else ""
             lines.append(f"- {e.date} {v} {e.detail or ''}{sat}")
     else:
@@ -628,23 +531,42 @@ def ai_judge(entry_id: int, db: Session = Depends(get_db)):
     lines.append(f"この{'固定費' if is_sub else '支出'}の妥当性を high（高め）/ fair（適正）/ low（安く抑えた）のどれかで判定し、"
                  "なぜその判定か＋次にどう生かすかを前向きな日本語で書いてください。")
     lines.append('出力は次のJSONのみ: {"validity":"high または fair または low","advice":"140字以内の日本語"}')
-    j = extract_json(call_claude(db, AI_SYSTEM, "\n".join(lines), 400))
-    if j and j.get("validity") in ("high", "fair", "low") and j.get("advice"):
-        row.validity = j["validity"]
-        row.advice = str(j["advice"])
-        row.method = "ai"
-        db.commit()
+    return "\n".join(lines)
+
+
+@router.post("/api/money/ai/judge/{entry_id}")
+def ai_judge(entry_id: int, db: Session = Depends(get_db)):
+    """記録1件のAI判定（失敗時はHTTPエラー。フロントは簡易判定のまま続行する）。
+    AI の答えが決まった形（JSON の判定と助言）で読めなければ 502（記録は簡易判定のまま変えない）"""
+    row = db.get(models.MoneyEntry, entry_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="記録が見つかりません")
+    if row.kind == "wish":
+        j = extract_json(call_ai(db, AI_SYSTEM, _wish_prompt(db, row), 400))
+        ok = j and j.get("recommendation") in REC_LABEL and j.get("advice")
+        if ok:
+            row.recommendation = j["recommendation"]
+    else:
+        j = extract_json(call_ai(db, AI_SYSTEM, _spend_prompt(db, row), 400))
+        ok = j and j.get("validity") in ("high", "fair", "low") and j.get("advice")
+        if ok:
+            row.validity = j["validity"]
+    if not ok:
+        raise HTTPException(status_code=502, detail="AI の答えを読み取れませんでした（簡易判定のままです）")
+    row.advice = str(j["advice"])
+    row.method = "ai"
+    db.commit()
     return entry_dict(row)
 
 
 @router.post("/api/money/ai/review")
 def ai_review(db: Session = Depends(get_db)):
     """月次レビュー（旧 aiMonthlyReview の移植）"""
-    from datetime import datetime
     entries = all_entries(db)
     settings = crud.get_all_settings(db)
-    ym = datetime.now().strftime("%Y-%m")
-    prev_d = datetime.now().replace(day=1)
+    now = clock.now()
+    ym = now.strftime("%Y-%m")
+    prev_d = now.replace(day=1)
     prev_ym = (prev_d.replace(year=prev_d.year - 1, month=12)
                if prev_d.month == 1 else prev_d.replace(month=prev_d.month - 1)).strftime("%Y-%m")
 
@@ -686,4 +608,4 @@ def ai_review(db: Session = Depends(get_db)):
     lines.append("")
     lines.append("このデータをもとに、金の使い方のどこを直すべきかを明確にする「今月のレビュー」を日本語で書いてください。"
                  "良かった点1〜2個と、具体的な見直し提案2〜4個（金額の目安つき）を、短い箇条書きで。前向きなトーンで。")
-    return {"text": call_claude(db, AI_SYSTEM, "\n".join(lines), 800)}
+    return {"text": call_ai(db, AI_SYSTEM, "\n".join(lines), 800)}

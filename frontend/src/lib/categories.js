@@ -1,12 +1,18 @@
-// カテゴリの色・ルーレット項目のタグ（各画面で別々に持っていたのをまとめた。2026-11-06）
+// カテゴリの色・選択肢・ルーレット項目のタグ（どの画面もここを使う）
 
 // 予定・実績のカテゴリの色（今日タブのタイムライン・まとめ・週報）
-export const CATEGORY_COLORS = {
+const CATEGORY_COLORS = {
   '大学': '#007AFF', '予定': '#AF52DE', '生活': '#34C759', '勉強': '#4CAF50',
   '気分転換': '#FF9F0A', '娯楽': '#FF375F', '睡眠': '#5E5CE6', '移動': '#8E8E93',
   'その他': '#64D2FF', '中断': '#FF9500',
 }
+// 一覧に無いカテゴリの色
+export const categoryColor = (c) => CATEGORY_COLORS[c] ?? '#8E8E93'
+
+// 選択肢：実績・単発の予定・時間割の追加（今日タブ・その他 › 時間割）
+export const LIFE_CATEGORIES = ['大学', '予定', '生活', '勉強', '娯楽', '睡眠', '移動', 'その他']
+// 選択肢：カレンダーから予定を追加するとき
+export const EVENT_CATEGORIES = ['予定', '大学', '生活', '娯楽', '移動', 'その他']
 
 // ルーレット項目の既定タグ [名前, アイコン]。追加タグは 🏷
 export const ROULETTE_TAGS = [['就活', '💼'], ['大学', '🎓'], ['私用', '🏠'], ['その他', '📌']]
-export const tagIcon = (tag, fallback = '🏷') => ROULETTE_TAGS.find(([name]) => name === tag)?.[1] ?? fallback

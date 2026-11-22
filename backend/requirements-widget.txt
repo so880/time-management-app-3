@@ -1,0 +1,8 @@
+# 小窓（quick_widget.py）とお知らせ（lock_notice.py）を動かす Python に入れるもの。
+# appctl.widget_python()：venv に PySide6 があれば venv の pythonw、無ければ PATH の pythonw（いまはこちら）。
+# 版は 2026-11-08 に動いている環境（Python 3.14.5）に合わせて固定（scripts\setup_env_part2.bat が入れる）。
+PySide6==6.11.1
+PySide6_Essentials==6.11.1
+PySide6_Addons==6.11.1
+shiboken6==6.11.1
+psutil==7.2.2

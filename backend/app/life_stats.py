@@ -1,62 +1,51 @@
-"""集計の API：最近の傾向・平均勉強時間・日次サマリー・週次レポート。"""
+"""集計の API：最近の傾向・平均勉強時間・日次サマリー・週次レポート。
+
+「その日のノルマが終わったか」は quota.quota_status_range（解放判定と同じ判定）を使う。
+いくつもの日を集計するときは、表をまとめて読んでから日ごとに分ける（日数ぶん問い合わせない）。
+"""
 from datetime import date as date_cls, datetime, timedelta
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import crud, models
+from . import clock, crud, models, policy, schemas
 from .database import get_db
-from .life_days import day_info, jpholiday
-from .life_pc import pc_sessions_for_date
+from .life_days import day_infos, is_day_off
+from .life_schedule import blocks_between
+from .services import gate, quota
 
 router = APIRouter()
 
 
 # ---------- 📈 最近の傾向 ----------
-def _gate_done_on(db: Session, d: date_cls, comp_by_day: dict) -> bool | None:
-    """その日の「必須＋習慣」がすべて完了していたか（必須も習慣も無い日は None）"""
-    from . import todo_api
-    ds = d.isoformat()
-    comp = comp_by_day.get(ds, {})
-    must = todo_api.must_items_for_date(db, ds)
-    habits = todo_api.habits_for_date(db, ds)
-    if not must and not habits:
-        return None
-    return all(m.id in comp for m in must) and all(h.id in comp for h in habits)
-
-
 @router.get("/api/stats/recent")
 def stats_recent(days: int = 14, db: Session = Depends(get_db)):
     """📈 最近の傾向（ホームの折れ線グラフ用）。1日ごとに
-    勉強分・習慣の達成率・ノルマ達成・stop_all（緊急解除）の有無を返す"""
-    from . import todo_api
+    勉強分・習慣の達成率・ノルマ達成・stop_all（緊急解除）の有無を返す。
+    gate_done はその日のノルマ（必須＋解放条件に入る習慣）が終わったか（解放判定と同じ判定。何も無い日は None）"""
     days = max(1, min(days, 60))
-    today = date_cls.today()
+    today = clock.today()
     since = (today - timedelta(days=days - 1)).isoformat()
     study = crud.study_minutes_by_day(db, since, today.isoformat())
-
-    comp_by_day = todo_api.completions_since(db, since)
-    from . import gate_api
-    stop_days = {str(x["ts"])[:10] for x in gate_api.unlock_request_dicts(db, since)}
-    day_names = "月火水木金土日"
+    qs = quota.quota_status_range(db, since, today.isoformat())
+    stop_days = {str(x["ts"])[:10] for x in gate.unlock_request_dicts(db, since)}
     out = []
     for i in range(days - 1, -1, -1):
         d = today - timedelta(days=i)
         ds = d.isoformat()
-        due = todo_api.habits_for_date(db, ds)
-        comp = comp_by_day.get(ds, {})
-        done = sum(1 for h in due if h.id in comp)
-        must = todo_api.must_items_for_date(db, ds)
+        q = qs[ds]
+        habits = q["habits"]
+        done = sum(1 for h in habits if h["checked"])
         out.append({
             "date": ds,
-            "label": f"{d.month}/{d.day}({day_names[d.weekday()]})",
+            "label": clock.weekday_label(d),
             "study_min": study.get(ds, 0),
-            "habit_rate": round(done / len(due) * 100) if due else None,
-            "habit_done": done, "habit_due": len(due),
-            "gate_done": _gate_done_on(db, d, comp_by_day),
-            "gate_checked": sum(1 for m in must if m.id in comp),
-            "gate_total": len(must),
+            "habit_rate": round(done / len(habits) * 100) if habits else None,
+            "habit_done": done, "habit_due": len(habits),
+            "gate_done": q["done"] if q["has_items"] else None,
+            "gate_checked": sum(1 for m in q["must"] if m["checked"]),
+            "gate_total": len(q["must"]),
             "stopped": ds in stop_days,
         })
     return out
@@ -68,20 +57,18 @@ def study_averages(days: int = 90, db: Session = Depends(get_db)):
     """直近days日間の勉強時間を、曜日別・平日/休日別・月別の「1日平均」で返す。
 
     平均は「勉強しなかった日も0分として含める」。
-    休日 = 土日＋祝日（jpholiday）。月別は直近6ヶ月（今月は経過日数で割る）。
+    休日 = 土日＋祝日＋振替で休日扱いの日（life_days.day_info。振替で平日の時間割になった日は平日）。
+    月別は直近6ヶ月（今月は経過日数で割る）。
     """
-    today = date_cls.today()
+    days = max(1, min(days, 366))
+    today = clock.today()
     since = today - timedelta(days=days - 1)
+    first_month, _ = clock.month_range(_shift_month(today, -5))
+    start = min(since, first_month)
+    # 日付ごとの勉強分数（数え方は crud.study_minutes_by_day に統一）。月別の分もまとめて1回で読む
+    per_day = crud.study_minutes_by_day(db, start.isoformat(), today.isoformat())
+    infos = day_infos(db, since.isoformat(), today.isoformat())
 
-    # 日付ごとの勉強分数（数え方は crud.study_minutes_by_day に統一）
-    per_day = crud.study_minutes_by_day(db, since.isoformat(), today.isoformat())
-
-    def is_holiday(d) -> bool:
-        if d.weekday() >= 5:
-            return True
-        return bool(jpholiday and jpholiday.is_holiday(d))
-
-    day_names = "月火水木金土日"
     wd_total = [0] * 7
     wd_count = [0] * 7
     work_total = work_count = holi_total = holi_count = 0
@@ -90,7 +77,7 @@ def study_averages(days: int = 90, db: Session = Depends(get_db)):
         m = per_day.get(d.isoformat(), 0)
         wd_total[d.weekday()] += m
         wd_count[d.weekday()] += 1
-        if is_holiday(d):
+        if is_day_off(infos[d.isoformat()]):
             holi_total += m
             holi_count += 1
         else:
@@ -100,32 +87,19 @@ def study_averages(days: int = 90, db: Session = Depends(get_db)):
 
     # 月別（直近6ヶ月）：その月の経過日数で割った1日平均
     months = []
-    y, mo = today.year, today.month
-    for _ in range(6):
-        ym = f"{y}-{mo:02d}"
-        total = sum(v for k, v in per_day.items() if k.startswith(ym))
-        # ただし per_day は直近days日ぶんしか無いため、古い月は全期間取り直す
-        if ym < since.isoformat()[:7]:
-            import calendar
-            last = calendar.monthrange(y, mo)[1]
-            total = sum(crud.study_minutes_by_day(db, f"{ym}-01", f"{ym}-{last:02d}").values())
-        if ym == today.strftime("%Y-%m"):
-            days_in = today.day
-        else:
-            nxt = date_cls(y + (1 if mo == 12 else 0), 1 if mo == 12 else mo + 1, 1)
-            days_in = (nxt - date_cls(y, mo, 1)).days
-        months.append({"ym": ym, "label": f"{mo}月",
+    for k in range(5, -1, -1):
+        ym = _shift_month(today, -k)
+        first, last = clock.month_range(ym)
+        total = sum(v for key, v in per_day.items() if key.startswith(ym))
+        days_in = today.day if ym == today.strftime("%Y-%m") else (last - first).days + 1
+        months.append({"ym": ym, "label": f"{first.month}月",
                        "avg": round(total / days_in) if days_in else 0,
                        "total": total})
-        mo -= 1
-        if mo == 0:
-            y, mo = y - 1, 12
-    months.reverse()
 
     return {
         "days": days,
         "weekday": [
-            {"weekday": i, "label": day_names[i],
+            {"weekday": i, "label": clock.WEEKDAY_JA[i],
              "avg": round(wd_total[i] / wd_count[i]) if wd_count[i] else 0}
             for i in range(7)
         ],
@@ -135,16 +109,56 @@ def study_averages(days: int = 90, db: Session = Depends(get_db)):
     }
 
 
+def _shift_month(d: date_cls, k: int) -> str:
+    """d の月から k か月ずらした "YYYY-MM" """
+    n = d.year * 12 + (d.month - 1) + k
+    return f"{n // 12}-{n % 12 + 1:02d}"
+
+
 # ---------- 集計（日次サマリー・週次レポート） ----------
-def _to_min(hhmm: str) -> int:
-    try:
-        h, m = str(hhmm).split(":")[:2]
-        return int(h) * 60 + int(m)
-    except (ValueError, AttributeError):
-        return 0
+def _block_minutes(start: str, end: str, morning_part: bool) -> int:
+    """予定のその日の分（日またぎは日ごとに分ける）。
+    morning_part=True は前日のブロックの 0:00〜end の部分（日またぎのときだけ）"""
+    s, e = policy.parse_hm(start) or 0, policy.parse_hm(end) or 0
+    if morning_part:
+        return e if e <= s else 0
+    return (e - s) if e > s else (1440 - s)  # 日またぎは当日は start〜24:00
 
 
-def _day_stats(db: Session, date: str) -> dict:
+class _RangeData:
+    """start〜end の集計に使う表をまとめて読んだもの（日ごとに問い合わせない）"""
+
+    def __init__(self, db: Session, start: str, end: str):
+        prev = clock.shift_day(start, -1)   # 前日の日またぎの朝側も使う
+        self.infos = day_infos(db, prev, end)
+        self.blocks = blocks_between(db, prev, end, infos=self.infos)
+        self.events: dict[str, list] = {}
+        for ev in db.execute(select(models.LifeEvent).where(models.LifeEvent.date >= start,
+                                                            models.LifeEvent.date <= end)).scalars().all():
+            self.events.setdefault(ev.date, []).append(ev)
+        self.entries: dict[str, list] = {}
+        for en in db.execute(select(models.LifeEntry).where(models.LifeEntry.date >= start,
+                                                            models.LifeEntry.date <= end)).scalars().all():
+            self.entries.setdefault(en.date, []).append(en)
+        self.logs: dict[str, list] = {}
+        nxt = clock.shift_day(end, 1)
+        for r in db.execute(select(models.ActivityLog).where(models.ActivityLog.date >= start,
+                                                             models.ActivityLog.date < nxt)).scalars().all():
+            self.logs.setdefault(str(r.date)[:10], []).append(r)
+        # PC 使用：期間に重なるものを1回で読み、日ごとに切り詰める
+        s0 = datetime.strptime(start, "%Y-%m-%d").timestamp()
+        e0 = datetime.strptime(nxt, "%Y-%m-%d").timestamp()
+        self.pc = db.execute(select(models.PcSession).where(models.PcSession.end_ts > s0,
+                                                            models.PcSession.start_ts < e0)).scalars().all()
+
+    def pc_for(self, day: str) -> list[tuple[str, float, float]]:
+        ds = datetime.strptime(day, "%Y-%m-%d").timestamp()
+        de = ds + 86400
+        return [(s.app, max(s.start_ts, ds), min(s.end_ts, de)) for s in self.pc
+                if s.end_ts > ds and s.start_ts < de]
+
+
+def _day_stats(data: _RangeData, date: str) -> dict:
     """1日分のカテゴリ別合計（分）などを計算する。
 
     - 予定（時間割・単発）：日またぎ（睡眠23:00〜6:30等）は日ごとに分割して計上
@@ -152,76 +166,51 @@ def _day_stats(db: Session, date: str) -> dict:
     - 実績（手入力）・勉強アプリの記録・PC使用も合算
     - 時間割は実効曜日（祝日・振替を反映）で選ぶ
     """
-    weekday = day_info(db, date)["effective_weekday"]
-    prev_date = (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
-    prev_weekday = day_info(db, prev_date)["effective_weekday"]
+    prev_date = clock.shift_day(date, -1)
     cat: dict[str, int] = {}
     planned = 0  # 睡眠を除く「予定で埋まっている時間」
 
-    def add(category: str, minutes: int):
+    def add(category: str, minutes: int) -> None:
         if minutes > 0:
             cat[category] = cat.get(category, 0) + minutes
 
-    cancelled_ids = {
-        r.block_id for r in db.execute(
-            select(models.ScheduleCancellation)
-            .where(models.ScheduleCancellation.date == date)
-        ).scalars().all()
-    }
-
-    def block_minutes(start: str, end: str, morning_part: bool) -> int:
-        s, e = _to_min(start), _to_min(end)
-        if morning_part:              # 前日ブロックの 0:00〜end 部分
-            return e if e <= s else 0
-        return (e - s) if e > s else (1440 - s)  # 日またぎは当日は start〜24:00
-
-    # 時間割（当日ぶん＋前日の日またぎの朝側）
-    for wd, morning in ((weekday, False), (prev_weekday, True)):
-        for b in db.execute(
-            select(models.ScheduleBlock)
-            .where(models.ScheduleBlock.weekday == wd,
-                   models.ScheduleBlock.enabled == True)  # noqa: E712
-        ).scalars().all():
-            if morning and _to_min(b.end) > _to_min(b.start):
+    # 時間割（当日ぶん＋前日の日またぎの朝側。前日分の休講は数えない）
+    for day, morning in ((date, False), (prev_date, True)):
+        for b in data.blocks.get(day, []):
+            if morning and (policy.parse_hm(b["end"]) or 0) > (policy.parse_hm(b["start"]) or 0):
                 continue  # 日またぎでない前日ブロックは無関係
-            if not morning and b.id in cancelled_ids:
+            if not morning and b["cancelled"]:
                 continue  # 休講
-            m = block_minutes(b.start, b.end, morning)
-            add(b.category, m)
-            if b.category != "睡眠":
+            m = _block_minutes(b["start"], b["end"], morning)
+            add(b["category"], m)
+            if b["category"] != "睡眠":
                 planned += m
 
     # 単発予定
-    for ev in db.execute(
-        select(models.LifeEvent).where(models.LifeEvent.date == date)
-    ).scalars().all():
-        m = block_minutes(ev.start, ev.end, False)
+    for ev in data.events.get(date, []):
+        m = _block_minutes(ev.start, ev.end, False)
         add(ev.category, m)
         if ev.category != "睡眠":
             planned += m
 
     # 手入力の実績
     recorded_free = 0
-    for en in db.execute(
-        select(models.LifeEntry).where(models.LifeEntry.date == date)
-    ).scalars().all():
-        m = block_minutes(en.start, en.end, False)
+    for en in data.entries.get(date, []):
+        m = _block_minutes(en.start, en.end, False)
         add(en.category, m)
         recorded_free += m
 
     # 勉強アプリの記録
     study_minutes = 0
     refresh_minutes = 0
-    for r in db.execute(
-        select(models.ActivityLog).where(models.ActivityLog.date.like(date + "%"))
-    ).scalars().all():
+    for r in data.logs.get(date, []):
         if r.minutes <= 0:
             continue
         if crud.is_study_category(r.category):
             add("勉強", r.minutes)
             study_minutes += r.minutes
             recorded_free += r.minutes
-        elif "気分転換" in r.category:
+        elif crud.is_refresh_category(r.category):
             add("気分転換", r.minutes)
             refresh_minutes += r.minutes
             recorded_free += r.minutes
@@ -229,11 +218,11 @@ def _day_stats(db: Session, date: str) -> dict:
     # PC使用（アプリ別・カテゴリ集計とは別枠）
     pc_apps: dict[str, int] = {}
     pc_total = 0
-    for s in pc_sessions_for_date(db, date):
-        m = int((s["end_ts"] - s["start_ts"]) / 60)
+    for app, s, e in data.pc_for(date):
+        m = int((e - s) / 60)
         if m <= 0:
             continue
-        app = s["app"].lower().removesuffix(".exe")
+        app = app.lower().removesuffix(".exe")
         pc_apps[app] = pc_apps.get(app, 0) + m
         pc_total += m
 
@@ -274,39 +263,40 @@ def _money_day(db: Session, date: str) -> dict:
 
 
 @router.get("/api/life/summary")
-def day_summary(date: str, db: Session = Depends(get_db)):
-    """日次サマリー（当日＋比較用に前日も返す。今日の支出も含む）"""
-    prev = (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
-    today = _day_stats(db, date)
-    yesterday = _day_stats(db, prev)
-    today["money"] = _money_day(db, date)
-    yesterday["money"] = _money_day(db, prev)
-    return {"today": today, "yesterday": yesterday}
+def day_summary(date: schemas.DateStr, db: Session = Depends(get_db)):
+    """日次サマリー（指定の日＋比較用に前日も返す。支出も含む）"""
+    prev = clock.shift_day(date, -1)
+    data = _RangeData(db, prev, date)
+    target = _day_stats(data, date)
+    previous = _day_stats(data, prev)
+    target["money"] = _money_day(db, date)
+    previous["money"] = _money_day(db, prev)
+    return {"today": target, "yesterday": previous}   # キーの名前は画面との約束（指定の日／その前日）
 
 
 @router.get("/api/life/week")
-def week_summary(date: str, db: Session = Depends(get_db)):
+def week_summary(date: schemas.DateStr, db: Session = Depends(get_db)):
     """週次レポート（その日付を含む月曜はじまりの1週間）"""
-    d = datetime.strptime(date, "%Y-%m-%d")
+    d = date_cls.fromisoformat(date)
     monday = d - timedelta(days=d.weekday())
+    week_start = monday.isoformat()
+    week_end = (monday + timedelta(days=6)).isoformat()
+    data = _RangeData(db, week_start, week_end)
     days = []
     pc_apps: dict[str, int] = {}
     for i in range(7):
-        day = (monday + timedelta(days=i)).strftime("%Y-%m-%d")
-        st = _day_stats(db, day)
+        st = _day_stats(data, (monday + timedelta(days=i)).isoformat())
         days.append(st)
         for a in st["pc_apps"]:
             pc_apps[a["app"]] = pc_apps.get(a["app"], 0) + a["minutes"]
 
     # 課題：今週期限のもの
-    week_start = monday.strftime("%Y-%m-%d")
-    week_end = (monday + timedelta(days=6)).strftime("%Y-%m-%d")
     asg = db.execute(
         select(models.Assignment)
         .where(models.Assignment.due_date >= week_start,
                models.Assignment.due_date <= week_end)
     ).scalars().all()
-    today = date_cls.today().isoformat()
+    today = clock.today_str()
     # 今週の支出（金銭管理・通常支出）
     money_rows = db.execute(
         select(models.MoneyEntry)

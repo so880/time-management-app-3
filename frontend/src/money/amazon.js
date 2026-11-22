@@ -1,4 +1,4 @@
-import { pad2 } from '../lib/format.js'
+import { dayDiff, pad2 } from '../lib/format.js'
 // 📦 Amazon注文履歴の解析と、カード記録との突き合わせ
 // 使い方：amazon.co.jp の「注文履歴」ページを Ctrl+A → Ctrl+C で丸ごと貼り付ける。
 // - 金額は「合計」を含む行からだけ取る（商品単価やポイントを誤って拾わない）
@@ -118,9 +118,6 @@ export function parseAmazonOrders(text) {
     return { date: o.date, amount: o.amount, title, items: o.dpTitles.length || o.heurTitles.length }
   })
 }
-
-const dayDiff = (a, b) =>
-  Math.abs(new Date(a + 'T00:00:00') - new Date(b + 'T00:00:00')) / 86400000
 
 /* 注文リスト × 既存記録 → マッチ一覧
    対象記録：内容に amazon/アマゾン を含む支出（同額・±5日・1対1）

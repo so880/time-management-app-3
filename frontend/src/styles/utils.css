@@ -1,0 +1,29 @@
+/* =====================================================================
+   小さな決まった余白・幅（画面のコードに style={{ marginTop: 6 }} などと直接書いていたものの置き換え）
+   - 名前は「u-（用途）（値 px）」。値は前に直接書いていたものと同じ（見た目を変えない）
+   - 直接書いた style は部品の CSS より強かったので、置き換えた後も同じ強さになるよう !important を付ける
+     （Bootstrap などの小さな決まった指定と同じ書き方）。最後に読む（main.jsx）
+   ===================================================================== */
+.u-mt4 { margin-top: 4px !important; }
+.u-mt6 { margin-top: 6px !important; }
+.u-mt8 { margin-top: 8px !important; }
+.u-mt10 { margin-top: 10px !important; }
+.u-mt12 { margin-top: 12px !important; }
+.u-mt14 { margin-top: 14px !important; }
+.u-mt16 { margin-top: 16px !important; }
+.u-mb6 { margin-bottom: 6px !important; }
+.u-mb8 { margin-bottom: 8px !important; }
+.u-mb10 { margin-bottom: 10px !important; }
+.u-mb12 { margin-bottom: 12px !important; }
+.u-my6 { margin-top: 6px !important; margin-bottom: 6px !important; }
+.u-my12 { margin-top: 12px !important; margin-bottom: 12px !important; }
+.u-ml8 { margin-left: 8px !important; }
+.u-flex1 { flex: 1 !important; }
+.u-w100 { width: 100% !important; }
+.u-w160 { width: 160px !important; }
+.u-wrap { flex-wrap: wrap !important; }
+.u-nowrap { white-space: nowrap !important; }
+.u-center { text-align: center !important; }
+.u-pointer { cursor: pointer !important; }
+/* 画面には出さず、読み上げだけに使う文字 */
+.u-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

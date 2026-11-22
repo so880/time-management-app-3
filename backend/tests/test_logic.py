@@ -16,26 +16,30 @@ def test_unlock_time_boundaries():
     assert logic.is_unlock_time(datetime(2026, 7, 7, 2, 0)) is False
 
 
-# ---------- ゲーム解放：3条件 ----------
+# ---------- ゲーム解放：3条件（今日のデータ・勉強時間 ≥ 目標・時間帯）。判定の本体は services.gate.gate_state ----------
+def _game_base(target_date, study, target, now):
+    return logic.study_goal_met(target_date, study, target, now) and logic.is_unlock_time(now)
+
+
 def test_game_unlocked_all_conditions_met():
     now = datetime(2026, 7, 6, 15, 0)
-    assert logic.is_game_unlocked("2026-07-06", 180, 180, now) is True
+    assert _game_base("2026-07-06", 180, 180, now) is True
 
 
 def test_game_unlocked_date_guard_blocks_old_data():
     # 古い日付の進捗データでは、勉強量・時間帯を満たしていても解放しない
     now = datetime(2026, 7, 6, 15, 0)
-    assert logic.is_game_unlocked("2026-07-05", 999, 180, now) is False
+    assert _game_base("2026-07-05", 999, 180, now) is False
 
 
 def test_game_unlocked_study_below_target():
     now = datetime(2026, 7, 6, 15, 0)
-    assert logic.is_game_unlocked("2026-07-06", 179, 180, now) is False
+    assert _game_base("2026-07-06", 179, 180, now) is False
 
 
 def test_game_unlocked_outside_time_window():
     now = datetime(2026, 7, 6, 21, 30)
-    assert logic.is_game_unlocked("2026-07-06", 300, 180, now) is False
+    assert _game_base("2026-07-06", 300, 180, now) is False
 
 
 # ---------- 抽選プール ----------
@@ -108,7 +112,7 @@ def test_roll_force_study_only():
 
 
 def test_roll_can_game_adds_real_games():
-    # 解放中は気分転換プールに本物のゲームが追加される
+    # 解除中は気分転換プールに本物のゲームが追加される
     s = _settings(refresh_list=[])  # 通常の気分転換を空にしてゲームだけにする
     r = logic.roll_once(s, last_was_refresh=False, force_study_only=False,
                         mock_exam_done=True, can_game=True)

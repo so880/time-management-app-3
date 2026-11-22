@@ -8,7 +8,7 @@
 """
 from typing import Optional
 
-from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from . import policy
@@ -48,6 +48,9 @@ class ActivityLog(Base):
     focus: Mapped[str] = mapped_column(String(10), default="")      # 集中度
     satisfaction: Mapped[str] = mapped_column(String(10), default="")  # 満足度
     note: Mapped[str] = mapped_column(Text, default="")             # メモ
+    # 習慣の完了・勉強目標に数えた分（タイマーの区間 ∩ カメラで席にいた分。services/presence.credited_parts。2026-11-10）。
+    # NULL＝この列を足す前の記録（minutes をそのまま数える）。在席判定がオフの日は minutes と同じ値
+    credited_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=None)
 
 
 class ScheduleBlock(Base):
@@ -115,17 +118,26 @@ class ScheduleCancellation(Base):
         Integer, ForeignKey("schedule_blocks.id", ondelete="CASCADE"))   # 時間割を消すと休講も消える
 
 
+SOURCE_MANUAL = "manual"   # アプリで作ったルーレット項目
+SOURCE_NOTION = "notion"   # Notion の「やること」から取り込んだもの
+
+
 class Assignment(Base):
     """🎲 ルーレット項目（2026-09 に「課題」と「通常勉強／重点」を統合）。
 
     勉強の抽選はここから行う（progress<100 かつ enabled の項目）。
     - category … タグ（就活／大学／私用／その他）
-    - due_date … 期限（任意。"" なら期限なし）。期限があればカレンダー・今日やることに出る
+    - due_date … 期限（任意。"" なら期限なし）。期限があればカレンダー・やることに出る
     - focus    … 重点（抽選で3倍出やすい）
     - recurring_id が入っている行は「毎週の項目」から自動生成された週ごとのインスタンス
+    - source="notion" の行は Notion の「やること」から取り込んだもの（2026-11-08。notion_sync.py）。
+      名前・期限・タグ・重点・メモは Notion が元（アプリでは変えない）。external_id＝Notion のページ ID
     テーブル名は互換のため assignments のまま。
     """
     __tablename__ = "assignments"
+    # Notion のページ ID は1行にだけ（手で作った行は NULL なので対象外）
+    __table_args__ = (Index("ix_assignments_external_id", "external_id", unique=True,
+                            sqlite_where=text("external_id IS NOT NULL")),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     title: Mapped[str] = mapped_column(String(200))
@@ -138,6 +150,11 @@ class Assignment(Base):
     category: Mapped[str] = mapped_column(String(20), default="その他")  # 就活/大学/私用/その他
     focus: Mapped[bool] = mapped_column(Boolean, default=False)    # 重点（抽選3倍）
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)   # 抽選に出す
+    # 2026-11-08（版2）：Notion 連携。server_default は既存の行と、表の作り直し（版1）で写す行のため
+    source: Mapped[str] = mapped_column(String(10), default=SOURCE_MANUAL, server_default=SOURCE_MANUAL)  # manual / notion
+    external_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, default=None)  # Notion のページ ID
+    external_edited: Mapped[str] = mapped_column(String(40), default="", server_default="")    # Notion の最終更新日時
+    due_time: Mapped[str] = mapped_column(String(5), default="", server_default="")            # 期限の時刻 "HH:MM"（空＝日付だけ）
 
 
 class RecurringAssignment(Base):
@@ -174,6 +191,9 @@ class MoneyEntry(Base):
     method: Mapped[str] = mapped_column(String(10), default="simple")            # simple/ai
     created_at: Mapped[float] = mapped_column(Float, default=0)                  # Unixミリ秒（旧仕様）
     source: Mapped[str] = mapped_column(String(20), default="")                  # ""/import
+    # Amazon の注文との突き合わせで内容を商品名に書き換える前の内容（取り消しで戻す。版3。
+    # NULL＝分からない：版3より前に書き換えた記録・書き換えていない記録。取り消すと従来どおり「AMAZON.CO.JP」）
+    original_detail: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # --- sub 用 ---
     plan_months: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     usage: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)      # daily/weekly/monthly/rare
@@ -305,7 +325,7 @@ class PcSession(Base):
 
 
 class DailyState(Base):
-    """その日の状態。既存 session_state.json のキーに1対1対応（常に id=1 の1行）。
+    """その日の状態（常に id=1 の1行。日付が変わったときの扱いは crud.get_or_create_state / state_view）。
 
     current_task / pending_review / rolled_options / sos_task は
     JSON文字列として保存する（null もあり得るため nullable）。
@@ -344,7 +364,7 @@ class UnlockRequest(Base):
 
 
 class ExemptionRequest(Base):
-    """面接などの特例の申請（Claude 審査）。旧 settings["exemption_requests"]（2026-11-06 に表へ移行）。
+    """面接などの特例の申請（AI 審査）。旧 settings["exemption_requests"]（2026-11-06 に表へ移行）。
     有効かどうかは Claude の決定ファイル（logs/claude_exemptions.json）で決める（exemption_api）"""
     __tablename__ = "exemption_requests"
     __table_args__ = (Index("ix_exemption_requests_date", "date"),)
@@ -384,3 +404,77 @@ class GoogleEvent(Base):
     # 面接などの特例の判定用（2026-11-07 依頼者の承認）。Apps Script が古い・列の追加前のデータは None＝特例にしない
     recurring: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)    # 繰り返しの予定か
     owned_by_me: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)  # 自分が作った予定か（招待でないか）
+
+
+class NotionEvent(Base):
+    """Notion から読み取った予定（表示と空き時間の計算だけに使う。2026-11-08）。
+    取り込みのたびに全件入れ替える（google_events と同じ）。
+    origin="event"＝「予定」データベースの行、"work"＝「やること」の作業予定。
+    セキュリティ：面接などの特例・解放判定・習慣の完了・制限には使わない（notion_sync の説明を参照）"""
+    __tablename__ = "notion_events"
+    __table_args__ = (Index("ix_notion_events_dates", "date", "end_date"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    page_id: Mapped[str] = mapped_column(String(64), default="")
+    origin: Mapped[str] = mapped_column(String(10), default="event")   # event / work
+    title: Mapped[str] = mapped_column(String(300), default="")
+    kind: Mapped[str] = mapped_column(String(40), default="")          # Notion の「種類」
+    date: Mapped[str] = mapped_column(String(10))
+    end_date: Mapped[str] = mapped_column(String(10))
+    start: Mapped[str] = mapped_column(String(5), default="")
+    end: Mapped[str] = mapped_column(String(5), default="")
+    allday: Mapped[bool] = mapped_column(Boolean, default=False)
+    done: Mapped[bool] = mapped_column(Boolean, default=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class PresenceMinute(Base):
+    """カメラの在席判定の1分ごとの結果（2026-11-10 依頼者の承認。以前の logs/presence/*.json の代わりに判定に使う）。
+    webcam_worker が約2秒ごとに撮って判定した結果を本体が受け取り、分ごとに数える（services/presence.py）。
+    画像は保存しない。state：P＝席にいた・A＝いなかった・D＝暗すぎる（カバー）・N＝カメラが使えない／サンプル不足
+    （policy.presence_minute_state）。liveness_ok=False は「写真の疑い」（5分の区切りで顔が動かず、操作も無かった）"""
+    __tablename__ = "presence_minutes"
+
+    date: Mapped[str] = mapped_column(String(10), primary_key=True)     # "YYYY-MM-DD"
+    minute: Mapped[str] = mapped_column(String(5), primary_key=True)    # "HH:MM"
+    state: Mapped[str] = mapped_column(String(1), default="N")
+    samples: Mapped[int] = mapped_column(Integer, default=0)            # 届いたサンプルの数
+    detected: Mapped[int] = mapped_column(Integer, default=0)           # そのうち顔があった数
+    dark: Mapped[int] = mapped_column(Integer, default=0)               # そのうち暗すぎた数
+    brightness_median: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    liveness_ok: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class ActivitySample(Base):
+    """「勉強ではない」状態の判定に使う、約2秒ごとの数値（2026-11-11 依頼者の承認：表を1つだけ）。
+    webcam_worker が activity_vision.py で1枚から取り出した数値を本体が受け取る（services/activity.py）。画像は保存しない。
+    記録するのは、小窓のタイマーが動いている間（段階が「記録だけ」「本番」のとき）と、評価でラベルを選んでいる間だけ。
+    数値の向き：face_*／shoulder_* は画像の幅・高さに対する割合、head_pitch・head_drop は肩幅を1とした値（activity_vision）。
+    stage：記録したときの段階 eval（評価のラベルだけ・タイマーなし）／record（記録だけ）／on（本番）
+    cand：この1枚の候補（phone／recline／""）。verdict：1分ごとの判定（phone／recline／""。決まった分の行に書く）
+    label：評価のラベル（screen／notes／think／phone／recline。無ければ ""）。answer：本人の答え（yes／no／""）
+    残す長さ：ラベルの無いものは policy.ACTIVITY_KEEP_DAYS 日、ラベルの付いたものは ACTIVITY_KEEP_LABELED_DAYS 日"""
+    __tablename__ = "activity_samples"
+    __table_args__ = (Index("ix_activity_samples_date_ts", "date", "ts"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    date: Mapped[str] = mapped_column(String(10))                      # "YYYY-MM-DD"
+    ts: Mapped[float] = mapped_column(Float)                           # 撮った時刻（UNIX 秒）
+    stage: Mapped[str] = mapped_column(String(8), default="eval")
+    label: Mapped[str] = mapped_column(String(10), default="")
+    cand: Mapped[str] = mapped_column(String(8), default="")
+    verdict: Mapped[str] = mapped_column(String(8), default="")
+    answer: Mapped[str] = mapped_column(String(4), default="")
+    face_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    face_w: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    face_cx: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    face_cy: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    pose_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    shoulder_w: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    shoulder_cy: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    head_pitch: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    head_drop: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    hands: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=None)
+    phone_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    phone_hand: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=None)
+    idle_sec: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)

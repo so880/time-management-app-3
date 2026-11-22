@@ -1,15 +1,16 @@
 // 💰 Amazon 注文の突き合わせ。MoneyIos.jsx から分けた（props・動作は同じ）
 import { useState } from 'react'
 import * as api from '../api.js'
+import { errorText } from '../lib/useAsyncAction.js'
 import { yen } from './logic.js'
 import { matchAmazonOrders, parseAmazonOrders, suggestAmazonCategory } from './amazon.js'
+import { confirmDialog } from '../lib/confirm.js'
+import { ToolPanel } from './parts.jsx'
 
 /* ---------- 📦 Amazon注文の突き合わせ ---------- */
 function AmazonMatch({ entries, cats, onChanged, showToast }) {
   const [text, setText] = useState('')
   const [result, setResult] = useState(null) // {matches:[{order,entry,category,apply}], unmatched, candidates}
-  const amazonCount = entries.filter((e) =>
-    e.kind === 'spend' && /amazon|アマゾン|amzn/i.test(String(e.detail || ''))).length
 
   const analyze = () => {
     const orders = parseAmazonOrders(text)
@@ -62,11 +63,8 @@ function AmazonMatch({ entries, cats, onChanged, showToast }) {
   }
 
   return (
-    <details className="ios-widget" style={{ marginBottom: 12 }}>
-      <summary className="w-label" style={{ cursor: 'pointer' }}>
-        📦 Amazon注文の突き合わせ{amazonCount > 0 ? `（AMAZON記録 ${amazonCount}件）` : ''}
-      </summary>
-      <div className="caption" style={{ margin: '6px 0' }}>
+    <ToolPanel label="Amazon注文の突き合わせ">
+      <div className="caption u-my6">
         カード明細では「AMAZON」としか分からない買い物に、<strong>商品名とカテゴリ</strong>を付けます。<br />
         ① ブラウザで <strong>amazon.co.jp → 注文履歴</strong> を開く（期間を選べます）<br />
         ② ページを <strong>Ctrl+A（全選択）→ Ctrl+C（コピー）</strong><br />
@@ -75,31 +73,31 @@ function AmazonMatch({ entries, cats, onChanged, showToast }) {
       <textarea style={{ width: '100%', minHeight: 90 }}
                 placeholder="ここに注文履歴ページを丸ごと貼り付け…"
                 value={text} onChange={(e) => setText(e.target.value)} />
-      <div className="edit-row" style={{ marginTop: 6 }}>
-        <button className="small" onClick={analyze}>🔍 解析して突き合わせ</button>
-        <button className="small" onClick={async () => {
-          if (!window.confirm('突き合わせで付けた商品名・カテゴリをすべて取り消して「AMAZON.CO.JP／その他」に戻します。金額と日付は残ります。よろしいですか？')) return
+      <div className="edit-row u-mt6">
+        <button type="button" className="small" onClick={analyze}>🔍 解析して突き合わせ</button>
+        <button type="button" className="small" onClick={async () => {
+          if (!await confirmDialog('突き合わせで付けた商品名・カテゴリをすべて取り消して「AMAZON.CO.JP／その他」に戻します。金額と日付は残ります。よろしいですか？')) return
           try {
             const r = await api.resetAmazonEnrichment()
             onChanged()
             showToast(`↩ ${r.reset}件のAmazon記録を元に戻しました`)
-          } catch (e) { showToast('⚠️ ' + e.message) }
+          } catch (e) { showToast(errorText(e)) }
         }}>↩ 突き合わせを全部取り消す</button>
       </div>
 
       {result && (
-        <div style={{ marginTop: 10 }}>
+        <div className="u-mt10">
           <div className="caption">
             注文 {result.matches.length + result.unmatched.length}件を読み取り
             （金額は「合計」行のみから取得）／記録と一致 {result.matches.length}件
           </div>
           {result.unmatched.length > 0 && (
-            <details style={{ margin: '6px 0' }}>
-              <summary className="caption" style={{ cursor: 'pointer' }}>
+            <details className="u-my6">
+              <summary className="caption u-pointer">
                 ⚠️ 一致する記録が見つからなかった注文 {result.unmatched.length}件（内容を確認）
               </summary>
               {result.unmatched.map((o, i) => (
-                <div key={i} className="caption" style={{ paddingLeft: 12 }}>
+                <div key={`${i}:${o.date}:${o.amount}:${o.title}`} className="caption" style={{ paddingLeft: 12 }}>
                   {o.date}・{yen(o.amount)}・{o.title}
                 </div>
               ))}
@@ -109,7 +107,7 @@ function AmazonMatch({ entries, cats, onChanged, showToast }) {
             </details>
           )}
           {result.matches.map((m, i) => (
-            <div key={i} className={'edit-row' + (m.apply ? '' : ' m-off')} style={{ flexWrap: 'wrap' }}>
+            <div key={m.entry.id} className={'edit-row' + (m.apply ? '' : ' m-off')} style={{ flexWrap: 'wrap' }}>
               <input type="checkbox" checked={m.apply}
                      onChange={(e) => {
                        const ms = [...result.matches]
@@ -137,13 +135,13 @@ function AmazonMatch({ entries, cats, onChanged, showToast }) {
             </div>
           ))}
           {result.matches.length > 0 && (
-            <button className="w-action" onClick={applyAll}>
+            <button type="button" className="w-action" onClick={applyAll}>
               ✅ チェックした{result.matches.filter((m) => m.apply).length}件に商品名とカテゴリを反映
             </button>
           )}
         </div>
       )}
-    </details>
+    </ToolPanel>
   )
 }
 

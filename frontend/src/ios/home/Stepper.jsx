@@ -1,4 +1,4 @@
-// ホーム（HomeIos.jsx）の部品：目標の時間・分の ＋／− 入力。HomeIos.jsx から分けた（中身は同じ）
+// ホーム（ほかの情報）の部品：目標の時間・分の ＋／− 入力
 
 function Stepper({ label, value, onChange, min, max, step }) {
   const set = (v) => onChange(Math.max(min, Math.min(max, v)))

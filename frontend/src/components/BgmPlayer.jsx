@@ -1,5 +1,6 @@
 // 環境音プレイヤー（YouTube）。既存 components/bgm_player.py のHTMLを
 // iframe(srcDoc) としてそのまま移植（YouTube IFrame API を内部で使用）。
+// 設定の URL／ID は JSON として埋め込む（記号や </script> が入っていても iframe の中のスクリプトを壊さない）
 const PLAYER_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
     body { margin:0; font-family:'Segoe UI',sans-serif; }
     .snd-wrap { background: rgba(0,0,0,0.4); padding: 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); color: white; box-sizing:border-box; }
@@ -35,7 +36,7 @@ const PLAYER_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
         var tag = document.createElement('script'); tag.src = "https://www.youtube.com/iframe_api";
         var firstScriptTag = document.getElementsByTagName('script')[0]; firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
         var player = null, ytReady = false, pendingAction = null;
-        const vids = { 'cafe': '__CAFE_ID__', 'chat': '__CHAT_ID__', 'relax': '__RELAX_ID__' };
+        const vids = __VIDS__;
         function setStatus(msg) { var el = document.getElementById('snd-status'); if (el) el.textContent = msg; }
         function onYouTubeIframeAPIReady() {
             player = new YT.Player('ytplayer', {
@@ -85,17 +86,23 @@ const PLAYER_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
     </script>
 </div></body></html>`
 
+// <script> の中に置く JSON：< を \u003c にして、文字列の中の </script> でスクリプトが途中で終わらないようにする
+const scriptJson = (obj) => JSON.stringify(obj).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+
 function BgmPlayer({ cafeId, chatId, relaxId }) {
-  const html = PLAYER_HTML
-    .replaceAll('__CAFE_ID__', (cafeId || '').replaceAll("'", ''))
-    .replaceAll('__CHAT_ID__', (chatId || '').replaceAll("'", ''))
-    .replaceAll('__RELAX_ID__', (relaxId || '').replaceAll("'", ''))
+  const vids = { cafe: String(cafeId || ''), chat: String(chatId || ''), relax: String(relaxId || '') }
+  // replace に関数を渡す（置き換える文字列の中の $ などを特別扱いさせない）
+  const html = PLAYER_HTML.replace('__VIDS__', () => scriptJson(vids))
   return (
     <iframe
       title="bgm-player"
       srcDoc={html}
       style={{ width: '100%', height: '400px', border: 'none' }}
       allow="autoplay; encrypted-media"
+      // sandbox は付けない：付けると中の YouTube のプレイヤーにも同じ制限がかかり、プレイヤーが動かない
+      // （allow-scripts だけでは YouTube の埋め込みが Cache Storage を使えず「writeEmbed is not defined」で止まり、
+      //  onReady が来ない。allow-same-origin を足すと srcDoc の中からアプリの画面に触れられるので付けない）。
+      // 設定の値は JSON として埋め込み、中のスクリプトを書き換えられないようにしている
     />
   )
 }

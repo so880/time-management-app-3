@@ -1,14 +1,15 @@
 // 💰 記録の追加フォーム（支出・固定費/サブスク・欲しい物）。MoneyIos.jsx から分けた（props・動作は同じ）
 import { useState } from 'react'
 import * as api from '../api.js'
-import { NEED_LABEL, USAGE_LABEL, todayStr } from './logic.js'
-import { Stars } from './parts.jsx'
+import { ymd } from '../lib/format.js'
+import { NEED_LABEL, USAGE_LABEL } from './logic.js'
+import { Stars, ToolPanel } from './parts.jsx'
 
 /* ---------- 記録の追加フォーム ---------- */
 function AddForm({ cats, onAdded, aiOn }) {
   const [kind, setKind] = useState('spend')
   const [amount, setAmount] = useState('')
-  const [date, setDate] = useState(todayStr())
+  const [date, setDate] = useState(ymd())
   const [category, setCategory] = useState(cats[0] ?? 'その他')
   const [detail, setDetail] = useState('')
   const [sat, setSat] = useState(0)
@@ -45,15 +46,14 @@ function AddForm({ cats, onAdded, aiOn }) {
       setMsg({ ok: true, text: '記録しました。' })
       onAdded()
       // AI判定が有効なら非同期で差し替え（失敗しても簡易判定が残る）
-      if (aiOn) api.moneyAiJudge(e.id).then(onAdded).catch(() => {})
+      if (aiOn) api.judgeMoneyEntry(e.id).then(onAdded).catch(() => {})
     } catch (err) {
       setMsg({ ok: false, text: err.message })
     }
   }
 
   return (
-    <details className="ios-widget" style={{ marginBottom: 12 }} open>
-      <summary className="w-label" style={{ cursor: 'pointer' }}>➕ 記録の追加</summary>
+    <ToolPanel label="記録の追加">
       <div className="seg" style={{ marginBottom: 10, marginTop: 8 }}>
         {[['spend', '通常の支出'], ['sub', '固定費・サブスク'], ['wish', '欲しい物']].map(([k, l]) => (
           <button key={k} type="button" className={'seg-btn' + (kind === k ? ' on' : '')}
@@ -61,8 +61,8 @@ function AddForm({ cats, onAdded, aiOn }) {
         ))}
       </div>
       <div className="edit-row">
-        <label style={{ flex: 1 }}>{TEXT.amount}
-          <input type="number" min="0" value={amount} style={{ width: '100%' }}
+        <label className="u-flex1">{TEXT.amount}
+          <input type="number" min="0" value={amount} className="u-w100"
                  onChange={(e) => setAmount(e.target.value)} />
         </label>
         <label>日付
@@ -85,8 +85,8 @@ function AddForm({ cats, onAdded, aiOn }) {
               {Object.entries(USAGE_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
           </label>
-          <label style={{ flex: 1 }}>契約している理由（任意）
-            <input type="text" value={reason} style={{ width: '100%' }}
+          <label className="u-flex1">契約している理由（任意）
+            <input type="text" value={reason} className="u-w100"
                    onChange={(e) => setReason(e.target.value)} />
           </label>
         </div>
@@ -112,13 +112,13 @@ function AddForm({ cats, onAdded, aiOn }) {
         </>
       )}
       <div className="edit-row">
-        <input type="text" placeholder={TEXT.detail} value={detail} style={{ flex: 1 }}
+        <input type="text" placeholder={TEXT.detail} value={detail} className="u-flex1"
                onChange={(e) => setDetail(e.target.value)} />
         {kind === 'spend' && <label>満足感 <Stars value={sat} onSet={setSat} /></label>}
       </div>
-      <button className="w-action" onClick={submit}>{TEXT.btn}</button>
+      <button type="button" className="w-action" onClick={submit}>{TEXT.btn}</button>
       {msg && <div className={msg.ok ? 'success-box' : 'warn-box'} style={{ marginTop: 8 }}>{msg.text}</div>}
-    </details>
+    </ToolPanel>
   )
 }
 

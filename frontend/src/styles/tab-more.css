@@ -1,0 +1,193 @@
+/* =====================================================================
+   その他のタブ（ios/soft/MoreDash.jsx）・習慣（HabitsSoft.jsx）・その他から開いた画面の戻るバー。共通部品は soft-parts.css
+   ===================================================================== */
+/* b：ウィジェットのダッシュボード（1720×640 でスクロールなし：6 列×3 段） */
+.osf-pane > .osf-side:not([hidden]) { min-height: 0; flex-direction: column; }
+.odash { flex: 1 1 auto; min-height: 0; flex-direction: column; }
+.sft .odash-title { margin: 0 0 var(--sp-4); }
+
+/* まとまり（勉強／制限／予定・就活／アプリ）：見出しの色の印と、アイコンの下地の色をまとまりで揃える */
+.odash-sec { flex-direction: column; }
+.sft .odash-sh { display: flex; align-items: center; gap: 8px; color: var(--gc); }
+.odash-sh i { background: var(--gc); border-radius: 50%; }
+.odash-sh i[data-shape="shield"] { border-radius: 3px 3px 6px 6px; }
+.odash-sh i[data-shape="square"] { border-radius: 3px; }
+/* 面の大きさ（MoreDash.jsx の w・h を --w・--h で受け取る）。スマホ幅は 1 マス（広い面だけ 2 列） */
+body .sft button.odw { grid-column: span var(--w, 1); grid-row: span var(--h, 1); }
+@media (max-width: 999px) {
+  body .sft button.odw { grid-column: auto; grid-row: auto; }
+  body .sft button.odw.wide, body .sft button.odw.tall { grid-column: span 2; }
+}
+body .sft button.odw {
+  position: relative; display: flex; flex-direction: column; align-items: flex-start;
+  min-width: 0; corner-shape: squircle; text-align: left; overflow: hidden;
+  --b-bg: var(--row-bg); --b-bg-h: var(--row-bg-hover); --b-fg: var(--label); --b-press: 0.97;
+  font-weight: 400; font-size: var(--fs-body); line-height: var(--lh-body);
+}
+body .sft button.odw:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ic) 40%, transparent); }
+.odw-top { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--label-2); font-size: var(--fs-subhead); font-weight: 600; }
+.odw-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.odw-chev { color: var(--label-3); flex: 0 0 auto; transition: transform 0.4s var(--spring); }
+body .sft button.odw:hover .odw-chev { transform: translateX(3px); color: var(--label-2); }
+.odw-value { font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.odw.wide .odw-value { font-size: 28px; line-height: 34px; }
+.odw-value b { font-weight: 700; }
+.odw-value span { color: var(--label-2); font-weight: 500; }
+.odw-sub { font-size: var(--fs-footnote); line-height: var(--lh-footnote); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.odw.warn .odw-value { color: var(--c-orange); }
+.odw.ok .odw-value, .odw.on .odw-value { color: var(--c-green); }
+.odw-seg { display: flex; gap: 4px; width: 100%; }
+.odw-seg span { flex: 1 1 0; height: 6px; border-radius: 3px; background: var(--fill); }
+.odw-seg span.on { background: var(--c-green); }
+.odw-list { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-top: 4px; }
+.odw-li { display: flex; align-items: center; gap: 8px; font-size: var(--fs-subhead); line-height: var(--lh-subhead); min-width: 0; white-space: nowrap; overflow: hidden; }
+.odw-li i { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--label-3); flex: 0 0 auto; }
+.odw-li.done i { background: var(--c-green); box-shadow: none; }
+.odw-li.done { color: var(--label-2); }
+.odw-li.started i { background: linear-gradient(90deg, var(--c-orange) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--c-orange); }
+.odw-li em { margin-left: auto; font-style: normal; color: var(--label-2); font-size: var(--fs-footnote); font-variant-numeric: tabular-nums; padding-left: 8px; }
+
+/* 習慣（その他 › 習慣） */
+.hbs { display: flex; flex-direction: column; gap: var(--sp-2); }
+@media (min-width: 1000px) {
+  .hbs { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 40px; align-items: start; }
+  .hbs-side { padding-top: 56px; }
+}
+.sft .hbs-rule { margin: 0 var(--sp-4) var(--sp-4); }
+.hbs-top { display: flex; align-items: center; gap: var(--sp-4); margin: 0 0 var(--sp-3); }
+.sft .hbs-today { font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 600; }
+.hbs-today b { font-size: 34px; }
+.hbs-today span { color: var(--label-2); font-weight: 500; font-size: var(--fs-headline); }
+.hbs-top .sft-pill { margin-left: auto; }
+.hbs-item { position: relative; }
+.hbs-item + .hbs-item::before { content: ''; position: absolute; top: 0; left: 52px; right: 0; border-top: 0.5px solid var(--separator); z-index: 1; }
+.hbs-row { min-height: 60px; }
+.hbs-row .sft-row-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hbs-dot { width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--label-3); }
+.hbs-dot.due { box-shadow: inset 0 0 0 2px var(--tint); }
+.hbs-dot.done { background: var(--c-green); box-shadow: none; }
+.hbs-dot.started { background: linear-gradient(90deg, var(--c-orange) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--c-orange); }
+body .sft button.hbs-more { display: inline-flex; align-items: center; gap: 8px; height: 32px; min-height: 0; padding: 0 12px; --b-bg: var(--fill-2); --b-fg: var(--tint); font-weight: 500; }
+.hbs-more .sft-num { color: var(--label-2); font-size: var(--fs-footnote); }
+.hbs-more svg { transition: transform 0.45s var(--spring); }
+.hbs-item.open .hbs-more svg { transform: rotate(180deg); }
+.hbs-item.open .hbs-row { background: var(--row-bg-hover); }
+.hbs-detail { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); margin: 0 12px 12px 52px; padding: 14px 16px; border-radius: 16px; background: var(--row-bg-2); animation: sftRise 0.4s var(--spring-smooth) both; }
+.hbs-field { display: flex; align-items: center; gap: var(--sp-3); width: 100%; color: var(--label-2); font-size: var(--fs-subhead); }
+.hbs-field input { flex: 1 1 auto; }
+.hbs-rates { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.hbs-rate { display: grid; grid-template-columns: 44px minmax(0, 1fr) 120px; align-items: center; gap: var(--sp-3); font-size: var(--fs-subhead); }
+.hbs-rate-l { color: var(--label-2); }
+.hbs-rate-track { height: 8px; border-radius: 4px; background: var(--fill-2); overflow: hidden; }
+.hbs-rate-track span { display: block; height: 100%; border-radius: 4px; background: var(--label-3); }
+.hbs-rate.green .hbs-rate-track span { background: var(--c-green); }
+.hbs-rate.orange .hbs-rate-track span { background: var(--c-orange); }
+.hbs-rate-v em { font-style: normal; color: var(--label-2); font-size: var(--fs-footnote); margin-left: 6px; }
+.hbs-hist summary { cursor: pointer; color: var(--tint); font-size: var(--fs-subhead); }
+.hbs-hist ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 2px 16px; font-size: var(--fs-footnote); color: var(--label-2); }
+.hbs-hist li span { color: var(--label); margin-right: 8px; }
+.hbs-hist li em { font-style: normal; margin-left: 6px; }
+.hbs-form { display: flex; flex-direction: column; gap: var(--sp-3); }
+.hbs-times { display: flex; align-items: center; gap: var(--sp-2); }
+.hbs-wds { display: flex; gap: 6px; flex-wrap: wrap; }
+body .sft button.hbs-wd { width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%; --b-bg: var(--fill-2); --b-fg: var(--label); font-weight: 500; }
+body .sft button.hbs-wd.on { --b-bg: var(--tint); --b-fg: #fff; --b-bg-h: var(--tint); }
+@media (max-width: 600px) {
+  .hbs-more .sft-num { display: none; }
+  .hbs-detail { margin-left: 12px; }
+  .hbs-rate { grid-template-columns: 40px minmax(0, 1fr) 96px; }
+}
+
+/* その他から開いた画面：戻る（浮いた半透明のバー）＋大きな見出し。中身は旧部品の着せ替え */
+.sft-subbar {
+  position: sticky; top: 0; z-index: 120; display: flex; align-items: center; height: 48px; margin: -12px -16px 0; padding: 0 12px;
+  background: color-mix(in srgb, var(--bg-grouped) 72%, transparent);
+  backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+@media (min-width: 1000px) {
+  .sft-subbar { margin-left: -24px; margin-right: -24px; padding: 0 20px; }
+}
+body .sft button.sft-back { display: inline-flex; align-items: center; gap: 2px; height: 34px; min-height: 0; padding: 0 14px 0 8px; --b-bg: var(--fill-2); --b-fg: var(--tint); font-weight: 500; font-size: var(--fs-body); }
+body .sft button.sft-back svg { width: 20px; height: 20px; }
+.sft .sft-subtitle { font-size: var(--fs-large); line-height: var(--lh-large); font-weight: 700; margin: var(--sp-2) 0 var(--sp-4); }
+.sft-sub { font-size: var(--fs-body); line-height: var(--lh-body); }
+.sft-sub .ios-section-title { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 700; margin: 0 0 var(--sp-3); color: var(--label); }
+.sft-sub .ios-section-title .r-icon { display: none; }
+.sft-sub .r-icon { background: var(--fill-2); border-radius: 9px; }
+.r-icon.r-icon-green { background: var(--icon-green); }
+.sft-sub .ios-back { display: none; }
+
+/* 画面の先頭の見出しは上の大きな見出しと同じなので出さない（2 段目の見出し＝曜日の時間割などは残す） */
+.sft-sub > div > .ios-section-title:first-child, .sft-sub > .page-anim > .ios-section-title:first-child { display: none; }
+@media (max-width: 600px) {
+  .odw-li em { display: none; }
+}
+
+/* その他 b（手直し 2）：大きな値・就活の次の予定 */
+.odw-big { display: flex; align-items: baseline; font-weight: 700; letter-spacing: -0.02em; }
+.odw-big span { color: var(--label-2); font-weight: 500; font-size: 32px; }
+.odw-big small { font-size: var(--fs-subhead); color: var(--label-2); font-weight: 500; margin-left: 10px; letter-spacing: 0; }
+.odw-next { display: flex; flex-direction: column; gap: 2px; min-width: 0; width: 100%; }
+.odw-next-d { font-size: 34px; line-height: 40px; font-weight: 700; display: flex; align-items: baseline; gap: 8px; }
+.odw-next-d small { font-size: var(--fs-subhead); color: var(--label-2); font-weight: 500; }
+.odw-next-t { font-size: var(--fs-headline); line-height: var(--lh-headline); font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.odw-next-s { color: var(--label-3); font-size: var(--fs-caption); }
+
+/* その他 b（手直し 4）：見出しの段差をはっきり。まとまり＝見出し＋薄い色の面で 1 つに包む
+   段差：まとまりの見出し（22px・太字・まとまりの色）＞ 面の中の大きな値（28px 以上）＞ 面の名前（13px・控えめ） */
+.odash { padding-bottom: 2px; }
+.sft .odash-title { margin-bottom: var(--sp-3); }
+.odash-sec {
+  background: color-mix(in srgb, var(--gc) 7%, var(--bg-grouped));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gc) 16%, transparent);
+}
+.sft .odash-sh { margin: 2px 6px 10px; font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 700; letter-spacing: -0.01em; }
+.odash-sh i { width: 10px; height: 10px; }
+body .sft button.odw { box-shadow: none; }
+body .sft button.odw:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ic) 35%, transparent); }
+.odw .odw-title { color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); font-weight: 500; }
+.odw-top { min-height: 18px; }
+.odw-chev { width: 12px; height: 12px; }
+.odw-value { font-size: 30px; line-height: 36px; }
+.odw-sub { color: var(--label-3); }
+.odw-next-d { flex-wrap: wrap; row-gap: 0; }
+.odw-next-d small { white-space: nowrap; }
+
+/* その他 b（手直し 5）：面は中身の高さだけ。画面を埋めるために引き伸ばさない */
+.osf-pane > .osf-side:not([hidden]) { display: block; flex: 0 0 auto; }
+.odash { display: block; max-width: 1560px; }
+.odash-grid { display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.odash-sec {
+  flex: 0 1 auto; display: block; min-width: 0;
+  padding: 12px 12px 12px; border-radius: 26px; corner-shape: squircle;
+  background: color-mix(in srgb, var(--gc) 13%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gc) 34%, transparent);
+}
+html[data-theme="light"] .odash-sec { background: color-mix(in srgb, var(--gc) 9%, var(--surface)); }
+.odash-sg {
+  display: grid; grid-template-columns: repeat(var(--cols), var(--colw, 184px)); grid-auto-rows: auto;
+  align-items: start; gap: 8px; flex: none; min-height: 0;
+}
+@media (min-width: 1000px) {
+  .odash-grid { flex: none; min-height: 0; flex-direction: row; gap: 16px; }
+  .odash-sec { flex: 0 1 auto; }
+  .odash-sg { flex: none; grid-template-rows: none; grid-template-columns: repeat(var(--cols), var(--colw, 184px)); gap: 8px; }
+}
+body .sft button.odw {
+  min-height: 0; height: auto; justify-content: flex-start; gap: 2px; padding: 12px 14px 12px; border-radius: 18px; --b-r: 18px;
+  background: var(--row-bg); box-shadow: inset 0 3px 0 color-mix(in srgb, var(--ic) 75%, transparent);
+  animation: none;
+}
+body .sft button.odw:hover { box-shadow: inset 0 3px 0 var(--ic), inset 0 0 0 1px color-mix(in srgb, var(--ic) 35%, transparent); }
+.odw-value, .odw-next, .odw-big { margin-top: 4px !important; }
+.odw:has(.odw-list) .odw-list, .odw.tall .odw-list { margin-top: 0; }
+.odw-big { font-size: 48px; line-height: 52px; }
+.odw-seg { margin: 6px 0 4px; }
+@media (max-width: 999px) {
+  .odash-grid { gap: 12px; }
+  .odash-sec { flex: 1 1 100%; }
+  .odash-sg { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1000px) and (max-width: 1499px) {
+  .odash-sg { --colw: 172px; }
+}

@@ -1,29 +1,15 @@
 """今日の状態（日付またぎのリセット）と、今日の勉強時間（activity_log の合計）のテスト。
-インメモリSQLiteを使うので、実データには一切影響しない。
+インメモリSQLite（conftest の db）を使うので、実データには一切影響しない。
 """
 import json
-from datetime import date, timedelta
+from datetime import timedelta
 
-import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
-from app import crud, models
-
-
-@pytest.fixture()
-def db():
-    engine = create_engine("sqlite://")  # インメモリ
-    models.Base.metadata.create_all(engine)
-    Session = sessionmaker(bind=engine)
-    session = Session()
-    yield session
-    session.close()
+from app import clock, crud, models
 
 
 def test_first_access_creates_today_state(db):
     row = crud.get_or_create_state(db)
-    assert row.target_date == date.today().isoformat()
+    assert row.target_date == clock.today().isoformat()
     assert crud.state_to_dict(row)["study_time_total"] == 0
     assert row.target_value == 180
     assert row.target_locked is False
@@ -42,7 +28,7 @@ def test_date_rollover_resets_partial_keys(db):
 
     row = crud.get_or_create_state(db)
 
-    assert row.target_date == date.today().isoformat()
+    assert row.target_date == clock.today().isoformat()
     assert row.target_value == 180
     assert row.target_locked is False
     assert row.last_was_refresh is False
@@ -54,7 +40,7 @@ def test_date_rollover_resets_partial_keys(db):
 
 
 def test_same_day_does_not_reset(db):
-    today = date.today().isoformat()
+    today = clock.today().isoformat()
     db.add(models.DailyState(id=1, target_date=today, target_value=200, target_locked=True))
     db.commit()
     row = crud.get_or_create_state(db)
@@ -63,8 +49,8 @@ def test_same_day_does_not_reset(db):
 
 
 def test_study_minutes_come_from_logs(db):
-    today = date.today().isoformat()
-    yday = (date.today() - timedelta(days=1)).isoformat()
+    today = clock.today().isoformat()
+    yday = (clock.today() - timedelta(days=1)).isoformat()
     for when, cat, m in ((f"{today} 09:00:00", "勉強", 30), (f"{today} 10:00:00", "勉強(短縮修了)", 10),
                          (f"{today} 11:00:00", "中断", 5), (f"{today} 12:00:00", "気分転換", 20),
                          (f"{yday} 23:59:59", "勉強", 40)):
@@ -76,3 +62,16 @@ def test_study_minutes_come_from_logs(db):
     assert crud.study_minutes_by_day(db, yday, today) == {yday: 40, today: 45}
     st = crud.state_to_dict(crud.get_or_create_state(db))
     assert st["study_time_total"] == 45 and st["refresh_time_total"] == 20
+
+
+def test_state_view_applies_new_day_without_writing(db):
+    """日付が変わった後の GET は、今日の初期値を当てはめて返すだけ（DB は書かない）"""
+    row = crud.get_or_create_state(db)
+    row.target_date = "2000-01-01"
+    row.target_value = 300
+    row.target_locked = True
+    db.commit()
+    v = crud.state_view(db)
+    assert v["target_date"] == clock.today().isoformat() and v["target_value"] == 180 and v["target_locked"] is False
+    db.expire_all()
+    assert db.get(models.DailyState, 1).target_date == "2000-01-01"

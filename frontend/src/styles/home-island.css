@@ -1,0 +1,27 @@
+/* =====================================================================
+   ホームの状態のカプセル（Island.jsx）。もとは試作「1日の流れ」の部品。色は tokens.css の --island-*
+   ===================================================================== */
+
+/* ---- Island：真ん中に浮かぶ。広がると下の内容の上に重なる ---- */
+.hd-island-slot { position: absolute; left: 50%; top: 2px; transform: translateX(-50%); height: 40px; display: flex; justify-content: center; }
+.hd-island {
+  position: relative; overflow: hidden; border-radius: 20px; flex: 0 0 auto;
+  background: var(--island-bg); color: var(--island-fg);
+  box-shadow: 0 0 0 0.5px var(--island-line);
+  transition: width 0.52s var(--spring), height 0.52s var(--spring), border-radius 0.52s var(--spring), box-shadow 0.3s ease;
+}
+.hd-island.is-open { border-radius: 28px; box-shadow: 0 0 0 0.5px var(--island-line), var(--shadow-float); }
+.home.hm.hd button.hd-island-compact {
+  position: absolute; left: 0; top: 0; display: flex; align-items: center; height: 40px; padding: 0 16px 0 14px;
+  white-space: nowrap; color: var(--island-fg); font-size: var(--fs-subhead); line-height: var(--lh-subhead);
+  transition: opacity 0.18s ease, filter 0.25s ease, transform 0.45s var(--spring);
+}
+.home.hm.hd button.hd-island-compact:hover, .home.hm.hd button.hd-island-compact:active { color: var(--island-fg); }
+.home.hm.hd .hd-island.is-open button.hd-island-compact { opacity: 0; transform: scale(0.9); pointer-events: none; filter: blur(4px); }
+.home.hm.hd button.hd-island-compact:focus-visible { outline-offset: -3px; border-radius: 20px; }
+.hd-island-expanded {
+  position: absolute; left: 0; top: 0; width: 520px; opacity: 0; transform: scale(0.94); transform-origin: 50% 0;
+  pointer-events: none; transition: opacity 0.16s ease, transform 0.5s var(--spring);
+}
+.hd-island.is-open .hd-island-expanded { opacity: 1; transform: none; pointer-events: auto; transition-delay: 0.08s, 0s; }
+

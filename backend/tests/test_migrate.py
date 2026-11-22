@@ -3,8 +3,9 @@ import json
 import sqlite3
 
 from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
-from app import migrate, models
+from app import crud, migrate, models
 
 
 def test_study_dur_min_is_always_30():
@@ -85,7 +86,7 @@ def test_upgrade_v1_moves_data_and_adds_foreign_keys(tmp_path, monkeypatch):
     engine = create_engine("sqlite:///" + path.as_posix())
     models.Base.metadata.create_all(engine)   # 起動時と同じ順（新しい表を作ってから upgrade）
     assert migrate.upgrade(engine) == migrate.SCHEMA_VERSION
-    assert list((tmp_path / "backups").glob("before_schema_v1_*.db"))   # 実行前の複製
+    assert list((tmp_path / "backups").glob(f"before_schema_v{migrate.SCHEMA_VERSION}_*.db"))   # 実行前の複製
     con = sqlite3.connect(path)
     q = lambda sql: con.execute(sql).fetchall()   # noqa: E731
     assert q("PRAGMA user_version")[0][0] == migrate.SCHEMA_VERSION
@@ -123,3 +124,108 @@ def test_upgrade_on_new_db_only_sets_version(tmp_path):
     models.Base.metadata.create_all(engine)
     assert migrate.upgrade(engine) == migrate.SCHEMA_VERSION
     assert not (tmp_path / "backups").exists()
+
+
+def test_backup_to_and_daily_backup(tmp_path, monkeypatch):
+    """構造の変更の前の複製と日次バックアップは同じ backup_to（置き場所は config.DATA_DIR/backups）"""
+    from app import config, local_backup
+    src = tmp_path / "focus_cafe.db"
+    con = sqlite3.connect(src)
+    con.execute("CREATE TABLE t (x)")
+    con.execute("INSERT INTO t VALUES (1)")
+    con.commit()
+    con.close()
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_FILE", src)
+    out = local_backup.backup_once()
+    assert out is not None and out.parent == tmp_path / "backups"
+    c2 = sqlite3.connect(out)
+    assert c2.execute("SELECT x FROM t").fetchall() == [(1,)]
+    c2.close()
+    assert local_backup.backup_once() is None   # 1日1回
+
+
+def test_cleanup_legacy_does_not_write_flag(tmp_path):
+    """後始末は残骸があるときだけ動き、読まれない旗（todo_v1_cleanup_done）を書かない"""
+    from sqlalchemy.orm import sessionmaker
+
+    from app import crud
+    engine = create_engine("sqlite:///" + (tmp_path / "x.db").as_posix())
+    models.Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    crud.set_setting(db, "todo_v1_migrated", True)
+    crud.set_setting(db, "required_tasks", ["古い"])
+    db.commit()
+    migrate.cleanup_legacy_todo(db, engine)
+    s = crud.get_all_settings(db)
+    assert "required_tasks" not in s and "todo_v1_cleanup_done" not in s
+    db.close()
+    engine.dispose()
+
+
+def test_upgrade_v4_adds_presence_table_and_credited_column(tmp_path, monkeypatch):
+    """版4（2026-11-10 在席の確かめ）：presence_minutes の表と activity_log.credited_minutes。既存の記録はそのまま（NULL）"""
+    from app import config
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    path = tmp_path / "v3.db"
+    con = sqlite3.connect(path)
+    con.executescript("""
+    CREATE TABLE settings (key VARCHAR(100) PRIMARY KEY, value TEXT);
+    CREATE TABLE activity_log (id INTEGER PRIMARY KEY, date VARCHAR(19), category VARCHAR(30), content TEXT,
+        bgm VARCHAR(50), minutes INTEGER, done_text TEXT, progress VARCHAR(10), focus VARCHAR(10),
+        satisfaction VARCHAR(10), note TEXT);
+    INSERT INTO settings VALUES ('block_enabled', 'true');
+    INSERT INTO activity_log VALUES (1, '2026-11-09 10:00:00', '勉強', '数学', '', 50, '', '', '', '', '');
+    PRAGMA user_version = 3;
+    """)
+    con.commit()
+    con.close()
+    engine = create_engine("sqlite:///" + path.as_posix())
+    assert migrate.upgrade(engine) == migrate.SCHEMA_VERSION   # 版4（と、その後の版）まで上がる
+    assert list((tmp_path / "backups").glob(f"before_schema_v{migrate.SCHEMA_VERSION}_*.db"))   # 実行前の複製
+    con = sqlite3.connect(path)
+    assert con.execute("SELECT minutes, credited_minutes FROM activity_log").fetchall() == [(50, None)]
+    cols = [r[1] for r in con.execute("PRAGMA table_info(presence_minutes)").fetchall()]
+    assert cols == ["date", "minute", "state", "samples", "detected", "dark", "brightness_median", "liveness_ok"]
+    pk = [r[1] for r in con.execute("PRAGMA table_info(presence_minutes)").fetchall() if r[5]]
+    assert pk == ["date", "minute"]
+    con.close()
+    # この変更の前の記録は、数える分（credited_minutes が NULL）も minutes のまま
+    s = sessionmaker(bind=engine)()
+    assert crud.study_minutes(s, "2026-11-09") == 50
+    s.close()
+    assert migrate.upgrade(engine) == migrate.SCHEMA_VERSION   # 2回目は何もしない
+
+
+def test_upgrade_v5_adds_activity_samples_only(tmp_path, monkeypatch):
+    """版5（2026-11-11 勉強ではない状態の判定）：activity_samples の表と索引だけを足す。既存の表・行はそのまま"""
+    from app import config
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    path = tmp_path / "v4.db"
+    con = sqlite3.connect(path)
+    con.executescript("""
+    CREATE TABLE settings (key VARCHAR(100) PRIMARY KEY, value TEXT);
+    CREATE TABLE presence_minutes (date VARCHAR(10), minute VARCHAR(5), state VARCHAR(1), samples INTEGER,
+        detected INTEGER, dark INTEGER, brightness_median FLOAT, liveness_ok BOOLEAN, PRIMARY KEY (date, minute));
+    INSERT INTO settings VALUES ('block_enabled', 'true');
+    INSERT INTO presence_minutes VALUES ('2026-11-10', '10:00', 'P', 30, 30, 0, 100.0, 1);
+    PRAGMA user_version = 4;
+    """)
+    con.commit()
+    con.close()
+    engine = create_engine("sqlite:///" + path.as_posix())
+    assert migrate.upgrade(engine) == 5
+    assert list((tmp_path / "backups").glob("before_schema_v5_*.db"))
+    con = sqlite3.connect(path)
+    cols = [r[1] for r in con.execute("PRAGMA table_info(activity_samples)").fetchall()]
+    assert cols == ["id", "date", "ts", "stage", "label", "cand", "verdict", "answer", "face_score", "face_w",
+                    "face_cx", "face_cy", "pose_score", "shoulder_w", "shoulder_cy", "head_pitch", "head_drop",
+                    "hands", "phone_score", "phone_hand", "idle_sec"]
+    idx = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'index' "
+                                     "AND tbl_name = 'activity_samples'").fetchall()]
+    assert "ix_activity_samples_date_ts" in idx
+    assert con.execute("SELECT * FROM presence_minutes").fetchall() == [("2026-11-10", "10:00", "P", 30, 30, 0, 100.0, 1)]
+    tables = sorted(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall())
+    assert tables == ["activity_samples", "presence_minutes", "settings"]   # 表は1つだけ増える
+    con.close()
+    assert migrate.upgrade(engine) == 5   # 2回目は何もしない

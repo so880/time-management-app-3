@@ -1,14 +1,15 @@
 // ふりかえり（views/review.py の移植）：すべて任意で記録
 import { useState } from 'react'
 import * as api from '../api.js'
+import { useAsyncAction } from '../lib/useAsyncAction.js'
 
 const OPTS = ['未記入', '1', '2', '3', '4', '5']
 
 function ScaleSelect({ label, value, onChange }) {
   // iOS風セグメントコントロール（タップするだけ・説明不要）
   return (
-    <div style={{ margin: '12px 0' }}>
-      <div style={{ marginBottom: 6 }}>{label}</div>
+    <div className="u-my12">
+      <div className="u-mb6">{label}</div>
       <div className="seg">
         {OPTS.map((o) => (
           <button key={o} type="button"
@@ -22,43 +23,38 @@ function ScaleSelect({ label, value, onChange }) {
   )
 }
 
-function Review({ state, onStateChange, onLogsChanged }) {
+function Review({ state, onStateChange, onLogsChanged, showToast }) {
   const pr = state.pending_review ?? {}
   const [done, setDone] = useState('')
   const [progress, setProgress] = useState('未記入')
   const [focus, setFocus] = useState('未記入')
   const [sat, setSat] = useState('未記入')
   const [mustdoAns, setMustdoAns] = useState('keep')
-  const [busy, setBusy] = useState(false)
+  const [run, busy] = useAsyncAction(showToast)
 
-  const finish = async (saveDetails) => {
-    if (busy) return
-    setBusy(true)
-    try {
-      const st = await api.finishReview({
-        save_details: saveDetails,
-        done_text: done,
-        progress: progress === '未記入' ? '' : progress,
-        focus: focus === '未記入' ? '' : focus,
-        satisfaction: sat === '未記入' ? '' : sat,
-        remove_mustdo: pr.mustdo ? mustdoAns === 'remove' : false,
-      })
-      onStateChange(st)
-      onLogsChanged()
-    } finally {
-      setBusy(false)
-    }
-  }
+  // 保存／スキップ：本体の返事を待ってから画面を戻す。失敗は「⚠️ 理由」（入力は消えない）
+  const finish = (saveDetails) => run(async () => {
+    const st = await api.finishReview({
+      save_details: saveDetails,
+      done_text: done,
+      progress: progress === '未記入' ? '' : progress,
+      focus: focus === '未記入' ? '' : focus,
+      satisfaction: sat === '未記入' ? '' : sat,
+      remove_mustdo: pr.mustdo ? mustdoAns === 'remove' : false,
+    })
+    onStateChange(st)
+    onLogsChanged()
+  })
 
   return (
     // review-solid：リキッドグラス時もシースルーにせず不透明にする（文字の判読性優先）
     <div className="review-solid" style={{ maxWidth: 720, margin: '0 auto' }}>
-      <h2 style={{ textAlign: 'center' }}>📝 ふりかえり（すべて任意）</h2>
+      <h2 className="u-center">📝 ふりかえり（すべて任意）</h2>
       <div className="caption">
         【{pr.cat ?? ''}】{pr.task ?? ''} ／ 経過 {pr.em ?? 0} 分
       </div>
 
-      <div style={{ margin: '12px 0' }}>
+      <div className="u-my12">
         <label>
           やったこと（自由記述）
           <textarea
@@ -91,10 +87,10 @@ function Review({ state, onStateChange, onLogsChanged }) {
       )}
 
       <div className="two-btn">
-        <button className="primary" onClick={() => finish(true)} disabled={busy}>
+        <button type="button" className="primary" onClick={() => finish(true)} disabled={busy}>
           💾 保存してダッシュボードへ
         </button>
-        <button onClick={() => finish(false)} disabled={busy}>
+        <button type="button" onClick={() => finish(false)} disabled={busy}>
           スキップ（記録のみ）
         </button>
       </div>

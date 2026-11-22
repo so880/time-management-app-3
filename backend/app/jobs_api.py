@@ -4,19 +4,19 @@
 - 日程（説明会・面接・インターン期間）の CRUD
 - 日程の被り検知：重なっている日程を、応募先の優先順位つきで返す
 """
-from datetime import date as date_cls, datetime
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models
+from . import clock, config, models
 from .database import get_db
 
 router = APIRouter()
 
-STATUSES = ["気になる", "ES提出", "Webテスト", "日程調整", "面接", "内定", "お見送り"]
+STATUSES = config.JOB_STATUSES
 PRIORITY_LABEL = {1: "高", 2: "中", 3: "低"}
 
 
@@ -43,7 +43,7 @@ def event_dict(e: models.JobEvent, apps: dict | None = None) -> dict:
             d["priority"] = a.priority
             d["priorityLabel"] = PRIORITY_LABEL.get(a.priority, "中")
             d["status"] = a.status
-        else:  # application_id=0：会社に紐づかない就活予定（合同説明会など）
+        else:  # application_id が NULL：会社に紐づかない就活予定（合同説明会など）
             d["company"] = ""
             d["priority"] = 2
             d["priorityLabel"] = "中"
@@ -78,7 +78,7 @@ def find_conflicts(db: Session) -> list[dict]:
     返り値の events は応募先の priority 順（1=高 が先）に並ぶので、
     「どれを優先すべきか」がそのまま上から読める。
     """
-    today = date_cls.today().isoformat()
+    today = clock.today_str()
     apps = _apps_by_id(db)
     events = [e for e in db.execute(select(models.JobEvent)).scalars().all()
               if _span(e)[1] >= today]
@@ -131,7 +131,7 @@ def list_apps(db: Session = Depends(get_db)):
     events = db.execute(
         select(models.JobEvent).order_by(models.JobEvent.date)
     ).scalars().all()
-    by_app: dict[int, list] = {}
+    by_app: dict[int | None, list] = {}   # キー None＝会社に紐づかない予定（application_id は NULL）
     for e in events:
         by_app.setdefault(e.application_id, []).append(event_dict(e))
     docs_by_app: dict[int, list] = {}
@@ -148,7 +148,7 @@ def list_apps(db: Session = Depends(get_db)):
         d["events"] = evs
         d["docs"] = docs_by_app.get(a.id, [])
         out.append(d)
-    standalone = by_app.get(0, [])  # 会社に紐づかない就活予定
+    standalone = by_app.get(None, [])  # 会社に紐づかない就活予定（DB では NULL。画面には applicationId=0 で返す）
     for e in standalone:
         e["company"] = ""
     return {"applications": out, "statuses": STATUSES,
@@ -164,7 +164,7 @@ def create_app(body: AppBody, db: Session = Depends(get_db)):
         company=body.company.strip(), title=body.title.strip(), kind=body.kind,
         status=body.status, priority=int(body.priority),
         submitted=body.submitted, note=body.note,
-        created=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        created=clock.now_str(),
     )
     db.add(row)
     db.commit()
@@ -189,12 +189,10 @@ def update_app(app_id: int, body: AppBody, db: Session = Depends(get_db)):
 
 @router.delete("/api/jobs/{app_id}")
 def delete_app(app_id: int, db: Session = Depends(get_db)):
+    """応募先を消す。日程（job_events）とメモ（job_docs）は外部キーの ON DELETE CASCADE で一緒に消える
+    （database.py で SQLite の foreign_keys を有効にしている）"""
     row = db.get(models.JobApplication, app_id)
     if row is not None:
-        for e in db.execute(
-            select(models.JobEvent).where(models.JobEvent.application_id == app_id)
-        ).scalars().all():
-            db.delete(e)
         db.delete(row)
         db.commit()
     return {"ok": True}

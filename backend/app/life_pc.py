@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models
+from . import models, schemas
 from .database import get_db
 
 router = APIRouter()
@@ -26,12 +26,28 @@ class PcSessionsBatch(BaseModel):
 # ---------- PC使用セッション ----------
 @router.post("/api/pc/sessions")
 def add_pc_sessions(body: PcSessionsBatch, db: Session = Depends(get_db)):
-    """pc_tracker.py からのまとめ書き込み"""
+    """pc_tracker.py からのまとめ書き込み。count は新しく記録した件数（終わりが始まりより前のものは捨てる）。
+    pc_tracker は返事が届かないと同じ記録を送り直すので、同じ（始めた時刻, アプリ）の記録は1件にまとめる
+    （送り直しで終わりが延びていれば、長い方に合わせる）"""
+    added = 0
+    seen: dict[tuple, models.PcSession] = {}
     for s in body.sessions:
-        if s.end_ts > s.start_ts:
-            db.add(models.PcSession(**s.model_dump()))
+        if s.end_ts <= s.start_ts:
+            continue
+        key = (s.start_ts, s.app)
+        row = seen.get(key) or db.execute(
+            select(models.PcSession).where(models.PcSession.start_ts == s.start_ts, models.PcSession.app == s.app)
+        ).scalars().first()
+        if row is None:
+            row = models.PcSession(**s.model_dump())
+            db.add(row)
+            added += 1
+        elif s.end_ts > row.end_ts:
+            row.end_ts = s.end_ts
+            row.title = s.title or row.title
+        seen[key] = row
     db.commit()
-    return {"ok": True, "count": len(body.sessions)}
+    return {"ok": True, "count": added}
 
 
 def pc_sessions_for_date(db: Session, date: str) -> list[dict]:
@@ -52,5 +68,5 @@ def pc_sessions_for_date(db: Session, date: str) -> list[dict]:
 
 
 @router.get("/api/pc/sessions")
-def list_pc_sessions(date: str, db: Session = Depends(get_db)):
+def list_pc_sessions(date: schemas.DateStr, db: Session = Depends(get_db)):
     return pc_sessions_for_date(db, date)

@@ -1,0 +1,5 @@
+# 開発・確認に使うもの（テスト・静的チェック）。本体を動かすだけなら requirements.txt だけでよい。
+# scripts\setup.bat・setup_env_part2.bat・update.bat はこちらを入れる（依頼者の PC でテストを動かすため）。
+-r requirements.txt
+pytest==9.1.1
+pyflakes==4.1.0

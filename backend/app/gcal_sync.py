@@ -5,40 +5,39 @@
   バックエンドがPOSTし、専用カレンダー「FocusCafe」に予定を書き込む
   → Googleカレンダー公式アプリでスマホからも見られる。
 - スマホのページ・iPhoneのショートカットは同じURLへ勉強記録を送り、Apps Script の受け取り箱にためる
-  → このモジュールが Apps Script の phone_sync を定期的に呼んで受け取り箱を取り込み、
+  → このモジュールが Apps Script の phone_sync を定期的に呼び、受け取り箱の中身を phone_inbox に渡して
     勉強記録にする（Googleドライブのファイル経由の取り込みは 2026-11 に廃止）。
+- Apps Script との通信は http_json（時間切れ付き）。失敗は 502 にして gcal_status に残す
 
 同期対象（今日から28日ぶん）：大学の授業（祝日・振替・休講を反映）／単発予定／
 未完了課題の期限（終日イベント）。イベントは説明欄の fcid: タグで管理し、
-同期のたびに範囲内を入れ替えるので二重登録されない。
+同期のたびに範囲内を入れ替えるので二重登録されない（入れ替えは Apps Script 側で「作ってから古いものを消す」）。
 """
-import json
-import re
-import threading
-import time
-import urllib.request
-from datetime import datetime, timedelta
+import logging
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from . import crud, models
+from . import clock, crud, http_json, jobs_api, loops, models, phone_inbox, policy
 from .database import SessionLocal, get_db
-from .life_api import day_info
+from .life_api import briefing, day_info
+from .life_assignments import tag_icon
+from .services import google_events, quota
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 SYNC_DAYS = 28          # 何日先まで同期するか
-POLL_SECONDS = 300      # iPhone記録ファイルのチェック間隔
+POLL_SECONDS = 300      # Google の予定の読み取りの間隔（5分）
 AUTO_SYNC_SECONDS = 6 * 3600  # カレンダー自動同期の間隔
-
+PHONE_POLL_SECONDS = 30       # iPhone のタイマー・受け取り箱の確認の間隔
+GAS_TIMEOUT = 60              # Apps Script の1回の呼び出しの待ち時間の上限（秒）
 
 
 def ensure_gcal_defaults(db: Session) -> None:
-    settings = crud.get_all_settings(db)
-    changed = False
-    for key, default in (
+    if crud.ensure_defaults(db, (
         ("gas_url", ""),
         ("gas_token", ""),
         ("gcal_enabled", False),
@@ -50,34 +49,63 @@ def ensure_gcal_defaults(db: Session) -> None:
         ("gcal_send_assignments", True),  # 📚課題の期限（終日）
         ("gcal_send_jobs", True),         # 💼就活の日程
         ("gcal_send_board", True),        # 📋課題ボード（全課題の進捗一覧を今日の終日イベントに）
-        ("gcal_send_today", True),        # 📌今日やること（mustdo・締切近課題・AIプランを今日の終日イベントに）
-    ):
-        if key not in settings:
-            crud.set_setting(db, key, default)
-            changed = True
-    if changed:
+        ("gcal_send_today", True),        # 📌やること（mustdo・締切近課題・AIプランを今日の終日イベントに）
+    )):
         db.commit()
 
 
 def _set_status(db: Session, **kw) -> None:
-    st = crud.get_all_settings(db).get("gcal_status") or {}
-    st.update(kw)
-    crud.set_setting(db, "gcal_status", st)
+    """gcal_status（画面の「状態」）を書き換えてすぐ commit する（失敗して例外で抜ける前の記録も残すため）"""
+    crud.merge_setting(db, "gcal_status", **kw)
     db.commit()
 
 
+GAS_MISSING = "Apps ScriptのURLとトークンを設定してください"
+
+
+def _credentials(settings: dict) -> tuple[str, str] | None:
+    """Apps Script の (URL, 合言葉)。どちらかが空なら None（「設定済みか」の判定はすべてこれを使う）"""
+    url = (settings.get("gas_url") or "").strip()
+    token = (settings.get("gas_token") or "").strip()
+    return (url, token) if url and token else None
+
+
+def _configured(settings: dict) -> bool:
+    """Google 連携が有効で、Apps Script の URL と合言葉が入っているか"""
+    return bool(settings.get("gcal_enabled")) and _credentials(settings) is not None
+
+
+def _gas_target(settings: dict, detail: str = GAS_MISSING + "（docs/SETUP_GOOGLE_SYNC.md 参照）") -> tuple[str, str]:
+    """Apps Script の (URL, 合言葉)。どちらかが空なら 400"""
+    cred = _credentials(settings)
+    if cred is None:
+        raise HTTPException(status_code=400, detail=detail)
+    return cred
+
+
 # ---------- 同期するイベントの組み立て ----------
-DAY_NAMES = ["月", "火", "水", "木", "金", "土", "日"]
+DAY_NAMES = clock.WEEKDAY_JA   # 月=0 … 日=6
 
 
-def build_events(db: Session, days: int = SYNC_DAYS) -> tuple[list, str, str]:
-    today = datetime.now().date()
-    start = today.isoformat()
-    end = (today + timedelta(days=days)).isoformat()
-    settings = crud.get_all_settings(db)
-    class_mode = settings.get("gcal_class_mode") or "summary"
+def _note_line(note: str | None) -> str:
+    """説明欄の「メモ: …」の行（メモが空なら何も付けない）"""
+    return f"\nメモ: {note}" if (note or "").strip() else ""
 
-    # 曜日別の授業（大学カテゴリ・有効のみ）
+
+def _timed(key: str, title: str, day: str, start: str, end: str, desc: str) -> dict:
+    return {"key": key, "title": title, "start": f"{day}T{start}:00", "end": f"{day}T{end}:00",
+            "allday": False, "desc": desc}
+
+
+def _allday(key: str, title: str, start: str, end: str, desc: str) -> dict:
+    return {"key": key, "title": title, "start": start, "end": end, "allday": True, "desc": desc}
+
+
+def _class_events(db: Session, today, days: int, start: str, end: str, class_mode: str) -> list:
+    """🎓 授業（大学カテゴリ・有効のみ。祝日・振替・休講を反映）：
+    summary=1日1件「○曜日課」/ detail=コマごと / none=送らない"""
+    if class_mode == "none":
+        return []
     uni_by_wd: dict[int, list] = {}
     for b in db.execute(
         select(models.ScheduleBlock)
@@ -95,146 +123,112 @@ def build_events(db: Session, days: int = SYNC_DAYS) -> tuple[list, str, str]:
         cancelled.setdefault(c.date, set()).add(c.block_id)
 
     events = []
-    # 🎓 授業：summary=1日1件「○曜日課」/ detail=コマごと / none=送らない
-    if class_mode != "none":
-        for i in range(days + 1):
-            d = (today + timedelta(days=i)).isoformat()
-            info = day_info(db, d)
-            blocks = sorted(
-                (b for b in uni_by_wd.get(info["effective_weekday"], [])
-                 if b.id not in cancelled.get(d, set())),
-                key=lambda b: b.start,
-            )
-            if not blocks:
-                continue
-            if class_mode == "detail":
-                for b in blocks:
-                    events.append({
-                        "key": f"sch-{b.id}-{d}",
-                        "title": f"🎓 {b.title}",
-                        "start": f"{d}T{b.start}:00",
-                        "end": f"{d}T{b.end}:00",
-                        "allday": False,
-                        "desc": ("時間割" + ("（振替）" if info["override"] else "")
-                                 + (f"\n教室: {b.room}" if b.room else "")),
-                    })
-            else:  # summary：その日の授業をまとめて1件の終日イベントに
-                wd = DAY_NAMES[info["effective_weekday"]]
-                lines = [f"{b.start}〜{b.end} {b.title}"
-                         + (f"（{b.room}）" if b.room else "") for b in blocks]
-                events.append({
-                    "key": f"schday-{d}",
-                    "title": f"🎓 {wd}曜日課（{len(blocks)}コマ）"
-                             + ("・振替" if info["override"] else ""),
-                    "start": d,
-                    "end": d,
-                    "allday": True,
-                    "desc": "\n".join(lines),
-                })
+    for i in range(days + 1):
+        d = (today + timedelta(days=i)).isoformat()
+        info = day_info(db, d)
+        blocks = sorted(
+            (b for b in uni_by_wd.get(info["effective_weekday"], [])
+             if b.id not in cancelled.get(d, set())),
+            key=lambda b: b.start,
+        )
+        if not blocks:
+            continue
+        if class_mode == "detail":
+            for b in blocks:
+                events.append(_timed(f"sch-{b.id}-{d}", f"🎓 {b.title}", d, b.start, b.end,
+                                     "時間割" + ("（振替）" if info["override"] else "")
+                                     + (f"\n教室: {b.room}" if b.room else "")))
+        else:  # summary：その日の授業をまとめて1件の終日イベントに
+            wd = DAY_NAMES[info["effective_weekday"]]
+            lines = [f"{b.start}〜{b.end} {b.title}"
+                     + (f"（{b.room}）" if b.room else "") for b in blocks]
+            events.append(_allday(f"schday-{d}",
+                                  f"🎓 {wd}曜日課（{len(blocks)}コマ）" + ("・振替" if info["override"] else ""),
+                                  d, d, "\n".join(lines)))
+    return events
 
-    # 📌 単発予定（全カテゴリ）
-    if settings.get("gcal_send_events", True):
-        for ev in db.execute(
-            select(models.LifeEvent)
-            .where(models.LifeEvent.date >= start, models.LifeEvent.date <= end)
-        ).scalars().all():
-            events.append({
-                "key": f"ev-{ev.id}",
-                "title": f"📌 {ev.title}",
-                "start": f"{ev.date}T{ev.start}:00",
-                "end": f"{ev.date}T{ev.end}:00",
-                "allday": False,
-                "desc": f"単発予定（{ev.category}）"
-                        + (f"\nメモ: {ev.note}" if (ev.note or "").strip() else ""),
-            })
 
-    # 📚 未完了課題の期限（終日）
-    if settings.get("gcal_send_assignments", True):
-        for a in db.execute(
-            select(models.Assignment)
-            .where(models.Assignment.progress < 100,
-                   models.Assignment.due_date != "",
-                   models.Assignment.due_date >= start,
-                   models.Assignment.due_date <= end)
-        ).scalars().all():
-            events.append({
-                "key": f"asg-{a.id}",
-                "title": f"📌 期限: {a.title}",
-                "start": a.due_date,
-                "end": a.due_date,
-                "allday": True,
-                "desc": f"進捗 {a.progress}%"
-                        + (f"\nメモ: {a.note}" if (a.note or "").strip() else ""),
-            })
+def _single_events(db: Session, start: str, end: str) -> list:
+    """📌 単発予定（全カテゴリ）"""
+    return [_timed(f"ev-{ev.id}", f"📌 {ev.title}", ev.date, ev.start, ev.end,
+                   f"単発予定（{ev.category}）" + _note_line(ev.note))
+            for ev in db.execute(
+                select(models.LifeEvent)
+                .where(models.LifeEvent.date >= start, models.LifeEvent.date <= end)
+            ).scalars().all()]
 
-    # 📋 課題ボード（全未完了課題の状態を「今日」の終日イベント1件に集約。
-    #     スマホのGoogleカレンダーを開けば課題の進捗・メモがいつでも見られる）
-    if settings.get("gcal_send_board", True):
-        rows = db.execute(
-            select(models.Assignment)
-            .where(models.Assignment.progress < 100, models.Assignment.due_date != "")
-            .order_by(models.Assignment.due_date, models.Assignment.id)
-        ).scalars().all()
-        lines = []
-        for a in rows:
-            try:
-                dleft = (datetime.strptime(a.due_date, "%Y-%m-%d").date() - today).days
-                left = "今日締切！" if dleft <= 0 else f"あと{dleft}日"
-            except ValueError:
-                left = a.due_date
-            icon = {"就活": "💼", "大学": "🎓", "私用": "🏠"}.get(a.category or "その他", "📌")
-            line = f"・{icon} {a.title}｜{a.progress}%｜{left}（{a.due_date}）"
-            if (a.note or "").strip():
-                line += f"\n　　メモ: {a.note.strip()}"
-            lines.append(line)
-        events.append({
-            "key": "asg-board",
-            "title": f"📋 期限ボード（未完了{len(rows)}件）",
-            "start": start,
-            "end": start,
-            "allday": True,
-            "desc": ("\n".join(lines) if lines else "期限のある項目はありません 🎉")
-                    + "\n\n（iPhoneのショートカット『課題メモ』で進捗・メモを更新できます）",
-        })
 
-    # 📌 今日やること（スマホからも「今日の全部」が見える終日イベント）
-    if settings.get("gcal_send_today", True):
-        from .life_api import briefing
-        b = briefing(db)
-        parts = []
-        if b["mustdo"]:
-            parts.append("🔴 今日の必須（未完了）:\n" + "\n".join(f"・{x}" for x in b["mustdo"]))
-        if b["assignments"]:
-            asg_lines = []
-            for a in b["assignments"]:
-                left = "今日締切！" if a["daysLeft"] <= 0 else f"あと{a['daysLeft']}日"
-                asg_lines.append(f"・{a['title']}（{left}・{a['progress']}%）")
-            parts.append("📌 期限が近い項目:\n" + "\n".join(asg_lines))
-        if b["events"]:
-            parts.append("📌 今日の予定:\n" + "\n".join(
-                f"・{e['start']}〜{e['end']} {e['title']}" for e in b["events"]))
-        today_jobs = [j for j in b["jobs"] if j["date"] == start
-                      or (j.get("endDate") and j["date"] <= start <= j["endDate"])]
-        if today_jobs:
-            parts.append("💼 今日の就活:\n" + "\n".join(
-                f"・{j.get('company', '')} {j['label']}".strip() for j in today_jobs))
-        stx = b["study"]
-        parts.append(f"⏱ 勉強: 目標{stx['target_min']}分（昨日{stx['yesterday_min']}分）")
-        if b.get("ai_plan"):
-            parts.append("🤖 今日のプラン:\n" + b["ai_plan"])
-        events.append({
-            "key": "today-plan",
-            "title": "📌 今日やること",
-            "start": start,
-            "end": start,
-            "allday": True,
-            "desc": "\n\n".join(parts),
-        })
+def _due_events(db: Session, start: str, end: str) -> list:
+    """📚 未完了課題の期限（終日）。
+    Notion から取り込んだ項目の期限は送らない（2026-11-08 依頼者の決定。Notion 側で見られるため、二重に出さない）"""
+    return [_allday(f"asg-{a.id}", f"📌 期限: {a.title}", a.due_date, a.due_date,
+                    f"進捗 {a.progress}%" + _note_line(a.note))
+            for a in db.execute(
+                select(models.Assignment)
+                .where(models.Assignment.source != models.SOURCE_NOTION,
+                       models.Assignment.progress < 100,
+                       models.Assignment.due_date != "",
+                       models.Assignment.due_date >= start,
+                       models.Assignment.due_date <= end)
+            ).scalars().all()]
 
-    # 💼 就活の日程（説明会・面接・インターン期間）
-    from . import jobs_api
-    if not settings.get("gcal_send_jobs", True):
-        return events, start, end
+
+def _board_event(db: Session, today, start: str) -> dict:
+    """📋 課題ボード（全未完了課題の状態を「今日」の終日イベント1件に集約。
+    スマホのGoogleカレンダーを開けば課題の進捗・メモがいつでも見られる）"""
+    rows = db.execute(
+        select(models.Assignment)
+        .where(models.Assignment.source != models.SOURCE_NOTION,   # Notion の項目は送らない（期限と同じ）
+               models.Assignment.progress < 100, models.Assignment.due_date != "")
+        .order_by(models.Assignment.due_date, models.Assignment.id)
+    ).scalars().all()
+    lines = []
+    for a in rows:
+        dleft = clock.days_until(a.due_date, today)
+        if dleft is None:
+            left = a.due_date
+        else:
+            left = "今日締切！" if dleft <= 0 else f"あと{dleft}日"
+        line = f"・{tag_icon(a.category)} {a.title}｜{a.progress}%｜{left}（{a.due_date}）"
+        if (a.note or "").strip():
+            line += f"\n　　メモ: {a.note.strip()}"
+        lines.append(line)
+    return _allday("asg-board", f"📋 期限ボード（未完了{len(rows)}件）", start, start,
+                   ("\n".join(lines) if lines else "期限のある項目はありません 🎉")
+                   + "\n\n（iPhoneのショートカット『課題メモ』で進捗・メモを更新できます）")
+
+
+def _today_plan_event(db: Session, start: str) -> dict:
+    """📌 やること（スマホからも「今日の全部」が見える終日イベント）"""
+    b = briefing(db)
+    parts = []
+    if b["mustdo"]:
+        parts.append("🔴 今日の必須（未完了）:\n" + "\n".join(f"・{x}" for x in b["mustdo"]))
+    own = [a for a in b["assignments"] if a.get("source") != models.SOURCE_NOTION]   # Notion の項目は送らない
+    if own:
+        asg_lines = []
+        for a in own:
+            left = "今日締切！" if a["daysLeft"] <= 0 else f"あと{a['daysLeft']}日"
+            asg_lines.append(f"・{a['title']}（{left}・{a['progress']}%）")
+        parts.append("📌 期限が近い項目:\n" + "\n".join(asg_lines))
+    if b["events"]:
+        parts.append("📌 今日の予定:\n" + "\n".join(
+            f"・{e['start']}〜{e['end']} {e['title']}" for e in b["events"]))
+    today_jobs = [j for j in b["jobs"] if j["date"] == start
+                  or (j.get("endDate") and j["date"] <= start <= j["endDate"])]
+    if today_jobs:
+        parts.append("💼 今日の就活:\n" + "\n".join(
+            f"・{j.get('company', '')} {j['label']}".strip() for j in today_jobs))
+    stx = b["study"]
+    parts.append(f"⏱ 勉強: 目標{stx['target_min']}分（昨日{stx['yesterday_min']}分）")
+    if b.get("ai_plan"):
+        parts.append("🤖 今日のプラン:\n" + b["ai_plan"])
+    return _allday("today-plan", "📌 やること", start, start, "\n\n".join(parts))
+
+
+def _job_events(db: Session, start: str, end: str) -> list:
+    """💼 就活の日程（説明会・面接・インターン期間）"""
+    events = []
     for je in jobs_api.events_between(db, start, end):
         title = f"💼 {je.get('company', '')} {je['label']}".strip()
         if je.get("choice"):
@@ -245,56 +239,72 @@ def build_events(db: Session, days: int = SYNC_DAYS) -> tuple[list, str, str]:
         else:
             desc = "就活（会社に紐づかない予定）"
         if je["start"] and je["end"] and not je["endDate"]:
-            events.append({
-                "key": f"job-{je['id']}",
-                "title": title,
-                "start": f"{je['date']}T{je['start']}:00",
-                "end": f"{je['date']}T{je['end']}:00",
-                "allday": False,
-                "desc": desc,
-            })
+            events.append(_timed(f"job-{je['id']}", title, je["date"], je["start"], je["end"], desc))
         else:
-            events.append({
-                "key": f"job-{je['id']}",
-                "title": title,
-                "start": je["date"],
-                "end": je["endDate"] or je["date"],
-                "allday": True,
-                "desc": desc,
-            })
+            events.append(_allday(f"job-{je['id']}", title, je["date"], je["endDate"] or je["date"], desc))
+    return events
+
+
+def build_events(db: Session, days: int = SYNC_DAYS) -> tuple[list, str, str]:
+    """Googleカレンダーへ送る予定（今日から days 日ぶん）。何を送るかは settings の gcal_* で決まる"""
+    today = clock.today()
+    start = today.isoformat()
+    end = (today + timedelta(days=days)).isoformat()
+    settings = crud.get_all_settings(db)
+    events = _class_events(db, today, days, start, end, settings.get("gcal_class_mode") or "summary")
+    if settings.get("gcal_send_events", True):
+        events += _single_events(db, start, end)
+    if settings.get("gcal_send_assignments", True):
+        events += _due_events(db, start, end)
+    if settings.get("gcal_send_board", True):
+        events.append(_board_event(db, today, start))
+    if settings.get("gcal_send_today", True):
+        events.append(_today_plan_event(db, start))
+    if settings.get("gcal_send_jobs", True):
+        events += _job_events(db, start, end)
     return events, start, end
 
 
 def _post_gas(url: str, payload: dict) -> dict:
-    req = urllib.request.Request(
-        url, data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(req, timeout=60) as res:
-        return json.load(res)
+    """Apps Script へ送って返事（dict）を受け取る。失敗は http_json.HttpError（テストではこれを差し替える）"""
+    r = http_json.post(url, payload, timeout=GAS_TIMEOUT)
+    if not isinstance(r, dict):
+        raise http_json.HttpError("Apps Script の返事の形が違います")
+    return r
+
+
+def _call_gas(db: Session, url: str, payload: dict, status_key: str, what: str) -> dict:
+    """Apps Script を呼ぶ。つながらない・失敗の返事は gcal_status[status_key] に残して 502"""
+    try:
+        r = _post_gas(url, payload)
+    except http_json.HttpError as e:
+        _set_status(db, **{status_key: f"{what}に失敗: {e}"})
+        raise HTTPException(status_code=502, detail=f"Apps Scriptへの接続に失敗しました: {e}")
+    if not r.get("ok"):
+        err = str(r.get("error") or "")
+        if err == "unknown action":
+            err = "Apps Script が古いです。gas/gas_bridge.gs を貼り直して再デプロイしてください"
+        _set_status(db, **{status_key: f"Apps Script側エラー: {err}"})
+        raise HTTPException(status_code=502, detail=f"Apps Script側エラー: {err}")
+    return r
 
 
 def push_calendar(db: Session) -> dict:
-    """予定をGoogleカレンダー（FocusCafeカレンダー）へ反映する"""
+    """予定をGoogleカレンダー（FocusCafeカレンダー）へ反映する。
+    記録するのは Apps Script が実際に作れた件数（created）。作れなかった件数（failed）があれば error に残す
+    （Apps Script は作れなかった予定の古い分を消さずに残す）"""
     ensure_gcal_defaults(db)
     settings = crud.get_all_settings(db)
-    url = (settings.get("gas_url") or "").strip()
-    token = (settings.get("gas_token") or "").strip()
-    if not url or not token:
-        raise HTTPException(status_code=400,
-                            detail="Apps ScriptのURLとトークンを設定してください（docs/SETUP_GOOGLE_SYNC.md 参照）")
+    url, token = _gas_target(settings)
     events, start, end = build_events(db)
-    try:
-        r = _post_gas(url, {"token": token, "action": "sync_events",
-                            "range_start": start, "range_end": end, "events": events})
-    except Exception as e:
-        _set_status(db, error=f"同期に失敗: {e}")
-        raise HTTPException(status_code=502, detail=f"Apps Scriptへの接続に失敗しました: {e}")
-    if not r.get("ok"):
-        _set_status(db, error=f"Apps Script側エラー: {r.get('error')}")
-        raise HTTPException(status_code=502, detail=f"Apps Script側エラー: {r.get('error')}")
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-    _set_status(db, last_sync=now_str, pushed=len(events), error=None)
-    return {"ok": True, "pushed": len(events), "range": f"{start}〜{end}"}
+    r = _call_gas(db, url, {"token": token, "action": "sync_events",
+                            "range_start": start, "range_end": end, "events": events}, "error", "同期")
+    created = int(r.get("created") or 0)
+    failed = int(r.get("failed") or 0)
+    now_str = clock.now().strftime("%Y-%m-%d %H:%M")
+    _set_status(db, last_sync=now_str, pushed=created, push_failed=failed,
+                error=(f"{failed}件の予定を作れませんでした（前の内容を残しています）" if failed else None))
+    return {"ok": True, "pushed": created, "sent": len(events), "failed": failed, "range": f"{start}〜{end}"}
 
 
 # ---------- Googleメインカレンダーの読み取り（表示専用） ----------
@@ -307,10 +317,10 @@ def _clean_google_event(raw: dict) -> dict | None:
     """Apps Script から来た1件を表示用の形に整える（不正なものは None）"""
     if not isinstance(raw, dict):
         return None
-    date = _norm_date(raw.get("date"), "")
+    date = clock.norm_ymd(raw.get("date"), "")
     if not date:
         return None
-    end_date = _norm_date(raw.get("endDate"), date)
+    end_date = clock.norm_ymd(raw.get("endDate"), date)
     if end_date < date:
         end_date = date
     allday = bool(raw.get("allday"))
@@ -320,8 +330,8 @@ def _clean_google_event(raw: dict) -> dict | None:
         "allday": allday,
         "date": date,
         "endDate": end_date,
-        "start": "" if allday else _norm_time(raw.get("start"), ""),
-        "end": "" if allday else _norm_time(raw.get("end"), ""),
+        "start": "" if allday else (policy.norm_hm(raw.get("start")) or ""),
+        "end": "" if allday else (policy.norm_hm(raw.get("end")) or ""),
         "location": str(raw.get("location") or "").strip(),
         # 作成日時（"YYYY-MM-DDTHH:MM:SS"）。面接などの特例は「開始24時間以上前に作成」が条件（gate_api）
         "created": str(raw.get("created") or "")[:19],
@@ -335,33 +345,19 @@ def pull_google_events(db: Session) -> dict:
     """メインカレンダーの予定を Apps Script 経由で取り、settings に保存する（読み取り専用）"""
     ensure_gcal_defaults(db)
     settings = crud.get_all_settings(db)
-    url = (settings.get("gas_url") or "").strip()
-    token = (settings.get("gas_token") or "").strip()
-    if not url or not token:
-        raise HTTPException(status_code=400,
-                            detail="Apps ScriptのURLとトークンを設定してください（docs/SETUP_GOOGLE_SYNC.md 参照）")
-    today = datetime.now().date()
+    url, token = _gas_target(settings)
+    today = clock.today()
     start = (today - timedelta(days=GOOGLE_PULL_BACK_DAYS)).isoformat()
     end = (today + timedelta(days=GOOGLE_PULL_AHEAD_DAYS)).isoformat()
-    try:
-        r = _post_gas(url, {"token": token, "action": "list_events",
-                            "range_start": start, "range_end": end})
-    except Exception as e:
-        _set_status(db, pull_error=f"取り込みに失敗: {e}")
-        raise HTTPException(status_code=502, detail=f"Apps Scriptへの接続に失敗しました: {e}")
-    if not r.get("ok"):
-        err = str(r.get("error") or "")
-        if err == "unknown action":
-            err = "Apps Script が古いです。gas/gas_bridge.gs を貼り直して再デプロイしてください"
-        _set_status(db, pull_error=f"Apps Script側エラー: {err}")
-        raise HTTPException(status_code=502, detail=f"Apps Script側エラー: {err}")
+    r = _call_gas(db, url, {"token": token, "action": "list_events", "range_start": start, "range_end": end},
+                  "pull_error", "取り込み")
     events = []
     for raw in r.get("events") or []:
         ev = _clean_google_event(raw)
         if ev is not None:
             events.append(ev)
     events.sort(key=lambda x: (x["date"], x["start"]))
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    now_str = clock.now().strftime("%Y-%m-%d %H:%M")
     # 読み取った範囲の予定をまるごと入れ替える（Google 側で消された予定を残さない）
     db.execute(delete(models.GoogleEvent))
     for ev in events:
@@ -371,256 +367,9 @@ def pull_google_events(db: Session) -> dict:
                                   recurring=ev["recurring"], owned_by_me=ev["ownedByMe"]))
     crud.set_setting(db, GOOGLE_PULL_KEY, {"fetched": now_str, "start": start, "end": end,
                                            "calendar": str(r.get("calendar") or "")})
-    db.commit()
-    _set_status(db, last_pull=now_str, pulled=len(events), pull_error=None)
+    _set_status(db, last_pull=now_str, pulled=len(events), pull_error=None)   # 予定の入れ替えと一緒に commit
     return {"ok": True, "pulled": len(events), "range": f"{start}〜{end}",
             "calendar": str(r.get("calendar") or "")}
-
-
-def google_events_between(db: Session, start: str, end: str) -> dict[str, list]:
-    """保存済みのGoogle予定を {日付: [予定...]} で返す（期間ものは各日に展開）"""
-    rows = db.execute(select(models.GoogleEvent).where(models.GoogleEvent.date <= end,
-                                                       models.GoogleEvent.end_date >= start)).scalars().all()
-    out: dict[str, list] = {}
-    for r in rows:
-        ev = {"id": r.event_id, "title": r.title, "allday": bool(r.allday), "date": r.date,
-              "endDate": r.end_date, "start": r.start, "end": r.end, "location": r.location,
-              "created": r.created, "recurring": r.recurring, "ownedByMe": r.owned_by_me}
-        s = max(ev.get("date", ""), start)
-        e = min(ev.get("endDate") or ev.get("date", ""), end)
-        if not s or not e or e < s:
-            continue
-        try:
-            dd = datetime.strptime(s, "%Y-%m-%d").date()
-            end_d = datetime.strptime(e, "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        while dd <= end_d:
-            out.setdefault(dd.isoformat(), []).append(ev)
-            dd += timedelta(days=1)
-    for lst in out.values():
-        lst.sort(key=lambda x: (not x["allday"], x["start"]))  # 終日→時刻順
-    return out
-
-
-def google_events_for(db: Session, date: str) -> list:
-    return google_events_between(db, date, date).get(date, [])
-
-
-# ---------- iPhoneからの取り込み（勉強記録・支出・単発予定） ----------
-_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
-_DATE_RE = re.compile(r"^(20\d{2})-(\d{1,2})-(\d{1,2})")
-
-
-def _norm_time(s, default="00:00") -> str:
-    """'9:00' → '09:00'。読めなければ default"""
-    m = _TIME_RE.match(str(s or "").strip())
-    if not m:
-        return default
-    h, mi = int(m.group(1)), int(m.group(2))
-    if h > 23 or mi > 59:
-        return default
-    return f"{h:02d}:{mi:02d}"
-
-
-def _norm_date(s, default) -> str:
-    m = _DATE_RE.match(str(s or "").strip())
-    if not m:
-        return default
-    return f"{int(m.group(1))}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-
-
-def _import_phone_money(db: Session, item: dict, ts: float, settings: dict) -> bool:
-    """iPhoneからの支出記録 → MoneyEntry（アプリで手入力したのと同じ形）"""
-    from . import money_api
-    try:
-        amount = float(item.get("amount") or 0)
-    except (TypeError, ValueError):
-        return False
-    if amount <= 0:
-        return False
-    cats = settings.get("money_categories") or ["その他"]
-    category = str(item.get("category") or "").strip()
-    if category not in cats:
-        category = "その他" if "その他" in cats else cats[0]
-    date = _norm_date(item.get("date"),
-                      datetime.fromtimestamp(ts).strftime("%Y-%m-%d"))
-    row = models.MoneyEntry(
-        kind="spend", date=date, amount=amount, category=category,
-        detail=str(item.get("detail") or "").strip()[:100],
-        created_at=time.time() * 1000, source="phone",
-    )
-    money_api.apply_judgement(db, row)
-    db.add(row)
-    return True
-
-
-def _import_phone_event(db: Session, item: dict, ts: float) -> bool:
-    """iPhoneからの単発予定 → LifeEvent（アプリで手入力したのと同じ形）。
-
-    endDate が入っていれば複数日の予定：date〜endDate の毎日に同じ予定を作る
-    （タイムライン・カレンダー・Google同期がそのまま全日に効く方式）。
-    """
-    title = str(item.get("title") or "").strip()[:100]
-    if not title:
-        return False
-    date = _norm_date(item.get("date"),
-                      datetime.fromtimestamp(ts).strftime("%Y-%m-%d"))
-    end_date = _norm_date(item.get("endDate"), date)
-    if end_date < date:
-        date, end_date = end_date, date
-    start = _norm_time(item.get("start"), "00:00")
-    end = _norm_time(item.get("end"), start)
-    category = str(item.get("category") or "予定").strip()[:30]
-
-    d = datetime.strptime(date, "%Y-%m-%d").date()
-    last = datetime.strptime(end_date, "%Y-%m-%d").date()
-    if (last - d).days > 30:
-        last = d + timedelta(days=30)  # 入力ミス対策：最長31日まで
-    while d <= last:
-        db.add(models.LifeEvent(date=d.isoformat(), start=start, end=end,
-                                title=title, category=category))
-        d += timedelta(days=1)
-    return True
-
-
-def _import_phone_asg_note(db: Session, item: dict, ts: float) -> bool:
-    """iPhoneからの課題メモ・進捗更新。
-
-    title（部分一致・全半角/大小文字を吸収）で未完了課題を探し、
-    - 見つかれば：メモを時刻付きで追記し、progress が送られていれば進捗も更新
-    - 見つからなければ：新しい課題として作成（期限=7日後）→ スマホから課題も足せる
-    """
-    import unicodedata
-    title = str(item.get("title") or "").strip()
-    if not title:
-        return False
-    note = str(item.get("note") or "").strip()
-    progress = None
-    p_raw = str(item.get("progress") or "").strip()
-    if p_raw:
-        try:
-            progress = max(0, min(100, int(float(p_raw))))
-        except (TypeError, ValueError):
-            progress = None
-    if not note and progress is None:
-        return False  # 変更内容が何もない
-
-    def norm(s):
-        return unicodedata.normalize("NFKC", str(s or "")).lower().replace(" ", "")
-
-    key = norm(title)
-    cands = [a for a in db.execute(
-        select(models.Assignment)
-        .where(models.Assignment.progress < 100)
-        .order_by(models.Assignment.due_date, models.Assignment.id)
-    ).scalars().all() if key in norm(a.title) or norm(a.title) in key]
-
-    stamp = datetime.fromtimestamp(ts).strftime("%m/%d %H:%M")
-    if cands:
-        a = cands[0]  # 期限が最も近いものを更新
-        if note:
-            a.note = (a.note + "\n" if (a.note or "").strip() else "") + f"[📱{stamp}] {note}"
-        if progress is not None:
-            a.progress = progress
-    else:
-        due = (datetime.fromtimestamp(ts).date() + timedelta(days=7)).isoformat()
-        db.add(models.Assignment(
-            title=title[:200], due_date=due,
-            progress=progress or 0,
-            note=f"[📱{stamp}] {note}" if note else "",
-            category="その他", focus=False, enabled=True,
-            created=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        ))
-    db.flush()  # commit は呼び出し側（1件ごとのセーブポイント内で呼ばれるため）
-    return True
-
-
-_phone_import_lock = threading.Lock()
-
-
-def import_phone_items(db: Session, arr) -> int:
-    """受け取り箱の配列（Apps Script の phone_sync の返事）から新しい記録を取り込む。
-    phone_last_ts より新しい ts のものだけ処理するので、同じ記録が二重に入らない。
-    30秒ごとの取り込みと画面の「今すぐ取り込む」が同時に動くと、同じ phone_last_ts を読んで
-    同じ記録を両方が追加してしまうので、取り込みは1本ずつにする（2026-11-06）"""
-    if not isinstance(arr, list):
-        return 0
-    with _phone_import_lock:
-        # 前の取り込みが書いた phone_last_ts を確実に読むため、読み取り中のトランザクションを閉じてから始める
-        db.commit()
-        return _import_phone_items_locked(db, arr)
-
-
-def _import_phone_items_locked(db: Session, arr: list) -> int:
-    from . import gate_api
-    settings = crud.get_all_settings(db)
-    last_ts = float(settings.get("phone_last_ts") or 0)
-    habit_touched = False
-    today = datetime.now().strftime("%Y-%m-%d")
-    added = 0
-    max_ts = last_ts
-    for item in arr:
-        try:
-            ts = float(item.get("ts") or 0)
-        except (TypeError, ValueError, AttributeError):
-            continue
-        if ts <= last_ts:
-            continue
-        max_ts = max(max_ts, ts)
-        try:
-            with db.begin_nested():  # 1件ごとのセーブポイント：壊れた1件で全体を止めない
-                if _import_one(db, item, ts, settings, today):
-                    added += 1
-        except Exception:
-            continue
-    if max_ts > last_ts:
-        crud.set_setting(db, "phone_last_ts", max_ts)
-        db.commit()
-    if habit_touched:
-        db.commit()
-        gate_api.gate_state(db)
-    if added:
-        _set_status(db, phone_imported=datetime.now().strftime("%Y-%m-%d %H:%M"),
-                    phone_added=added)
-    return added
-
-
-def _import_one(db: Session, item: dict, ts: float, settings: dict, today: str) -> bool:
-    """受け取り箱の1件を取り込む。True=取り込んだ"""
-    typ = str(item.get("type") or "study")
-
-    if typ == "money":
-        return _import_phone_money(db, item, ts, settings)
-    if typ == "event":
-        return _import_phone_event(db, item, ts)
-    if typ == "asg_note":
-        return _import_phone_asg_note(db, item, ts)
-    if typ == "habit_done":
-        # セキュリティ：スマホからの「習慣完了」は解放判定に使わない（合言葉が漏れても制限を外せないように）。
-        # 習慣は PC 側のタイマー（規定時間）でのみ完了する。ここでは受け取った事実だけ記録する
-        title = str(item.get("title") or "").strip()
-        crud.add_log(db, datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S"), "メモ",
-                     f"📱 習慣チェック（参考のみ）: {title}", "スマホ", 0)
-        return bool(title)
-
-    # 旧形式＝勉強タイマーの記録
-    try:
-        minutes = int(item.get("minutes") or 0)
-        task = str(item.get("task") or "勉強")[:100]
-    except (TypeError, ValueError, AttributeError):
-        return False
-    if minutes <= 0:
-        return False
-    # 0時をまたいだ計測は前日分と当日分に分ける（ts＝ストップした時刻）
-    today_min = 0
-    for when, mins, day in crud.split_minutes_by_day(ts, minutes):
-        crud.add_log(db, when, "勉強", f"📱 {task}", "スマホ", mins)
-        if day == today:
-            today_min += mins
-    # 今日の勉強時間は記録の合計から数える（crud.study_minutes）。
-    # セキュリティ：スマホの勉強記録では習慣を完了にしない（PC 側のタイマーのみ）
-    return True
 
 
 # スマホ用ページに送る一覧の上限（Apps Script の ScriptProperties は1件 9KB までのため）
@@ -630,12 +379,10 @@ PHONE_LIST_LIMIT = {"roulette": 40, "due": 25, "events": 20}
 def build_phone_choices(db: Session) -> dict:
     """スマホ用ページに渡す内容：スタートの選択肢（小窓と同じ）＋「予定・課題を見る」の中身。
     must / habits / roulette は従来の choices.json と同じ形（ショートカット互換）"""
-    from . import todo_api
-    td = todo_api.todo_today(db)
-    today = datetime.now().date()
+    td = quota.todo_today(db)
+    today = clock.today()
     t = today.isoformat()
     tomorrow = (today + timedelta(days=1)).isoformat()
-    icon = {"就活": "💼", "大学": "🎓", "私用": "🏠"}
 
     roulette = [a.title for a in db.execute(
         select(models.Assignment)
@@ -649,12 +396,8 @@ def build_phone_choices(db: Session) -> dict:
         .where(models.Assignment.progress < 100, models.Assignment.due_date != "")
         .order_by(models.Assignment.due_date, models.Assignment.id)
     ).scalars().all()[:PHONE_LIST_LIMIT["due"]]:
-        try:
-            left = (datetime.strptime(a.due_date, "%Y-%m-%d").date() - today).days
-        except ValueError:
-            left = None
-        due.append({"title": a.title, "due": a.due_date, "left": left, "progress": a.progress,
-                    "icon": icon.get(a.category or "その他", "📌")})
+        due.append({"title": a.title, "due": a.due_date, "left": clock.days_until(a.due_date, today),
+                    "progress": a.progress, "icon": tag_icon(a.category)})
 
     events = []
     for d in (t, tomorrow):
@@ -664,128 +407,142 @@ def build_phone_choices(db: Session) -> dict:
         ).scalars().all():
             events.append({"date": d, "start": ev.start or "", "end": ev.end or "",
                            "title": ev.title, "google": False, "done": bool(ev.done)})
-        for ev in google_events_for(db, d):
+        for ev in google_events.google_events_for(db, d):
             events.append({"date": d, "start": ev.get("start") or "", "end": ev.get("end") or "",
                            "title": ev.get("title") or "", "google": True, "done": False})
     events.sort(key=lambda e: (e["date"], e["start"] or "00:00"))
 
+    # done＝完了（full）。started＝着手（今日の計測の合計が5分以上・規定未満。完了ではない）
+    habit_rows = [{"title": h["title"], "start": h["start"], "end": h["end"], "done": h["done"],
+                   "started": h.get("level") == "min" and not h["done"], "record_only": bool(h.get("record_only"))}
+                  for h in td["habits"]]
     return {
-        "updated": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "updated": clock.now().strftime("%Y-%m-%d %H:%M"),
         "date": t,
         "must": [m["title"] for m in td["must"] if not m["checked"]],
         "must_all": [{"title": m["title"], "done": bool(m["checked"]), "due": m["due"]}
                      for m in td["must"]],
-        "habits": [{"title": h["title"], "start": h["start"], "end": h["end"],
-                    "done": h["done"]} for h in td["habits"]],
+        # habits：スマホのページの「何をやる？」の選択肢（古いページは「今日の習慣」の表示にも使う）。
+        # 解放の条件に入る習慣はスマホから始められないので入れない（記録だけの習慣だけ。2026-11-09 依頼者の決定 B）
+        "habits": [h for h in habit_rows if h["record_only"]],
+        # habits_all：「今日の習慣」の表示用（全部。gas_bridge.gs 2026-11-09a 以降が使う）
+        "habits_all": habit_rows,
         "roulette": roulette,
         "due": due,
         "events": events[:PHONE_LIST_LIMIT["events"]],
     }
 
 
-# ---------- iPhone のタイマー（Apps Script に直接問い合わせ。約30秒ごと） ----------
-PHONE_POLL_SECONDS = 30
-_PHONE_TIMER = {"running": False, "task": "", "started_ms": 0, "checked": 0.0}
-# main.py が起動時に差し込む：PC 側の計測状態（小窓/集中モード）と、スマホからの停止要求の処理
-pc_timer_provider = None
-pc_stop_handler = None
+# ---------- iPhone のタイマーと受け取り箱（Apps Script に直接問い合わせ。約30秒ごと） ----------
+_PHONE_TIMER = {"running": False, "task": "", "started_ms": 0}
 
 
 def phone_timer_state() -> dict:
     """iPhone で動いているタイマー（アプリの表示用）。elapsed は PC 側の時計で補正"""
     if not _PHONE_TIMER["running"]:
         return {"running": False, "task": "", "elapsed_sec": 0}
-    elapsed = int(time.time() - _PHONE_TIMER["started_ms"] / 1000)
-    return {"running": True, "task": _PHONE_TIMER["task"], "elapsed_sec": max(0, elapsed)}
+    elapsed = int(clock.timestamp() - _PHONE_TIMER["started_ms"] / 1000)
+    started_at = _PHONE_TIMER["started_ms"] / 1000 if _PHONE_TIMER["started_ms"] else None   # 始めた時刻（UNIX 秒）
+    return {"running": True, "task": _PHONE_TIMER["task"], "elapsed_sec": max(0, elapsed), "started_at": started_at}
 
 
-def phone_sync_once(db: Session) -> dict:
-    """Apps Script の phone_sync を1回呼び、タイマー状態の更新と受け取り箱の取り込みを行う"""
+def phone_sync_once(db: Session, pc_timer=None, pc_stop=None) -> dict:
+    """Apps Script の phone_sync を1回呼び、タイマー状態の更新と受け取り箱の取り込みを行う。
+    pc_timer：PC 側の計測状態を返す関数（スマホ用ページに見せる）、pc_stop：スマホからの「PC の計測を止めて記録」を
+    実行する関数（どちらも widget_api のもの。呼ぶ側が渡す）。つながらない・失敗の返事は 502"""
     settings = crud.get_all_settings(db)
-    url = (settings.get("gas_url") or "").strip()
-    token = (settings.get("gas_token") or "").strip()
-    if not url or not token:
-        raise HTTPException(status_code=400, detail="Apps ScriptのURLとトークンを設定してください")
+    url, token = _gas_target(settings, GAS_MISSING)
     pc = {"running": False}
-    if pc_timer_provider is not None:
+    if pc_timer is not None:
         try:
-            pc = pc_timer_provider()
+            pc = pc_timer()
         except Exception:
-            pc = {"running": False}
+            logger.exception("PC の計測状態を読めません（スマホには「計測なし」と見せます）")
     # スマホ用ページの選択肢・予定・課題も一緒に送る（スマホのページがいつ開かれても最新になるように）
     try:
         choices = build_phone_choices(db)
     except Exception:
+        logger.exception("スマホ用ページの選択肢を作れません（今回は送りません）")
+        db.rollback()
         choices = None
-    r = _post_gas(url, {"token": token, "action": "phone_sync", "pc_timer": pc, "choices": choices})
-    if not r.get("ok"):
-        raise HTTPException(status_code=502, detail=f"Apps Script側エラー: {r.get('error')}")
+    r = _call_gas(db, url, {"token": token, "action": "phone_sync", "pc_timer": pc, "choices": choices},
+                  "phone_error", "iPhone の記録の確認")
     # スマホから「PC の計測を止めて記録」が来ていたら実行
-    if r.get("cmd") == "pc_stop" and pc_stop_handler is not None:
+    if r.get("cmd") == "pc_stop" and pc_stop is not None:
         try:
-            pc_stop_handler()
+            pc_stop()
         except Exception:
-            pass
+            logger.exception("スマホからの「PC の計測を止める」を実行できませんでした")
     t = r.get("timer") or {}
-    _PHONE_TIMER.update({
-        "running": bool(t.get("running")), "task": str(t.get("task") or ""),
-        "started_ms": int(t.get("started") or 0), "checked": time.time(),
-    })
-    added = import_phone_items(db, r.get("inbox") or [])
+    _PHONE_TIMER.update({"running": bool(t.get("running")), "task": str(t.get("task") or ""),
+                         "started_ms": int(t.get("started") or 0)})
+    # 習慣のタイマーはスマホから始められない（決定 B）。スマホのページの自由入力などで始めても、PC には計測中と見せず、
+    # 断ったことを状態（gcal_status.phone_refused）に残す。終わったときの記録は phone_inbox が断る
+    if _PHONE_TIMER["running"] and quota.strip_phone_prefix(_PHONE_TIMER["task"]) in quota.gate_habit_titles(db, clock.today_str()):
+        _set_status(db, phone_refused={"at": clock.now().strftime("%Y-%m-%d %H:%M"), "task": _PHONE_TIMER["task"],
+                                       "reason": "習慣のタイマーはスマホから始められません（PC の前で始めてください）"})
+        _PHONE_TIMER.update({"running": False, "task": "", "started_ms": 0})
+    result = phone_inbox.import_items(db, r.get("inbox") or [])
     # スマホのタイマーは記録のみ（習慣の完了判定は PC 側のタイマーだけ。合言葉漏えい対策）
-    st = phone_timer_state()
-    return {"ok": True, "timer": st, "added": added}
+    return {"ok": True, "timer": phone_timer_state(), "added": result.added, "failed": len(result.failed)}
 
 
-def phone_poll_loop() -> None:
-    """iPhone のスタート/ストップを即反映するための短い間隔のループ（失敗しても落とさない）"""
-    time.sleep(20)
-    while True:
+def phone_poll_once(pc_timer=None, pc_stop=None) -> None:
+    """iPhone のスタート/ストップ・受け取り箱を1回確認する（失敗は gcal_status.phone_error に残す）"""
+    with SessionLocal() as db:
+        if not _configured(crud.get_all_settings(db)):
+            return
         try:
-            with SessionLocal() as db:
-                settings = crud.get_all_settings(db)
-                if settings.get("gcal_enabled") and settings.get("gas_url") and settings.get("gas_token"):
-                    try:
-                        phone_sync_once(db)
-                    except HTTPException as e:
-                        _set_status(db, phone_error=str(e.detail))
-                    except Exception as e:  # 取り込み中の想定外エラーも画面で見えるようにする
-                        db.rollback()
-                        _set_status(db, phone_error=f"取り込みエラー: {type(e).__name__}: {str(e)[:160]}")
-                    else:
-                        if (crud.get_all_settings(db).get("gcal_status") or {}).get("phone_error"):
-                            _set_status(db, phone_error=None)
-        except Exception:
-            pass
-        time.sleep(PHONE_POLL_SECONDS)
+            phone_sync_once(db, pc_timer, pc_stop)
+        except HTTPException as e:
+            db.rollback()
+            _set_status(db, phone_error=str(e.detail))
+        except Exception as e:   # 取り込み中の想定外エラーも画面で見えるようにする
+            db.rollback()
+            _set_status(db, phone_error=f"取り込みエラー: {type(e).__name__}: {str(e)[:160]}")
+            raise   # loops.run_forever が記録する
+        else:
+            if (crud.get_setting(db, "gcal_status") or {}).get("phone_error"):
+                _set_status(db, phone_error=None)
 
 
-# ---------- バックグラウンド（iPhone記録の取り込み＋カレンダー自動同期） ----------
+def phone_poll_loop(pc_timer=None, pc_stop=None) -> None:
+    """iPhone のスタート/ストップを即反映するための短い間隔のループ（20秒後から30秒ごと）"""
+    loops.run_forever(20, PHONE_POLL_SECONDS, lambda: phone_poll_once(pc_timer, pc_stop), name="iPhone の確認")
+
+
+# ---------- バックグラウンド（カレンダー自動同期＋メインカレンダーの読み取り） ----------
+class _CalendarPoller:
+    """5分ごとに呼ばれる。6時間ごとに FocusCafe カレンダーへ送り、毎回メインカレンダーを読む。
+    送るのと読むのは別々に失敗を扱う（片方の失敗でもう片方を止めない）"""
+
+    def __init__(self):
+        self.last_push = 0.0
+
+    def __call__(self) -> None:
+        with SessionLocal() as db:
+            ensure_gcal_defaults(db)
+            if not _configured(crud.get_all_settings(db)):
+                return
+            if clock.timestamp() - self.last_push > AUTO_SYNC_SECONDS:
+                try:
+                    push_calendar(db)
+                    self.last_push = clock.timestamp()
+                except HTTPException as e:
+                    self.last_push = clock.timestamp()  # 失敗してもすぐ再試行しない（理由は gcal_status に記録済み）
+                    logger.warning("Google カレンダーへの同期: %s", e.detail)
+                except Exception:
+                    db.rollback()
+                    logger.exception("Google カレンダーへの同期に失敗しました（次の回にやり直します）")
+            try:
+                pull_google_events(db)   # 失敗は gcal_status.pull_error に残す
+            except HTTPException as e:
+                logger.warning("Google の予定の読み取り: %s", e.detail)
+
+
 def poll_loop() -> None:
-    time.sleep(30)
-    last_push = 0.0
-    while True:
-        try:
-            with SessionLocal() as db:
-                ensure_gcal_defaults(db)
-                settings = crud.get_all_settings(db)
-                configured = bool(settings.get("gcal_enabled")
-                                  and settings.get("gas_url") and settings.get("gas_token"))
-                if configured and time.time() - last_push > AUTO_SYNC_SECONDS:
-                    try:
-                        push_calendar(db)
-                        last_push = time.time()
-                    except HTTPException:
-                        last_push = time.time()  # 失敗してもすぐ再試行しない
-                if configured:
-                    # メインカレンダーの読み取り（5分ごと。失敗は gcal_status.pull_error に残す）
-                    try:
-                        pull_google_events(db)
-                    except HTTPException:
-                        pass
-        except Exception:
-            pass  # ループは絶対に落とさない
-        time.sleep(POLL_SECONDS)
+    """30秒後から5分ごと"""
+    loops.run_forever(30, POLL_SECONDS, _CalendarPoller(), name="Google 連携")
 
 
 # ---------- API ----------
@@ -806,20 +563,12 @@ def gcal_google_events(start: str, end: str, db: Session = Depends(get_db)):
     """保存済みのGoogle予定（{日付: [予定...]}）。取得時刻も返す"""
     box = crud.get_all_settings(db).get(GOOGLE_PULL_KEY) or {}
     return {"fetched": box.get("fetched") or "", "calendar": box.get("calendar") or "",
-            "days": google_events_between(db, start, end)}
-
-
-@router.post("/api/gcal/import_phone")
-def gcal_import_phone(db: Session = Depends(get_db)):
-    """今すぐiPhone記録を取り込む（Apps Script の phone_sync を1回呼ぶ）"""
-    ensure_gcal_defaults(db)
-    r = phone_sync_once(db)
-    return {"ok": True, "added": r["added"], "timer": r["timer"]}
+            "days": google_events.google_events_between(db, start, end)}
 
 
 @router.get("/api/phone/timer")
-def phone_timer(db: Session = Depends(get_db)):
-    """iPhone で動いているタイマーの状態（約30秒ごとに更新）"""
+def phone_timer():
+    """iPhone で動いているタイマーの状態（約30秒ごとに更新。メモリの値だけで DB は読まない）"""
     return phone_timer_state()
 
 
@@ -828,8 +577,7 @@ def gcal_status(db: Session = Depends(get_db)):
     ensure_gcal_defaults(db)
     settings = crud.get_all_settings(db)
     return {
-        "configured": bool((settings.get("gas_url") or "").strip()
-                           and (settings.get("gas_token") or "").strip()),
+        "configured": _credentials(settings) is not None,
         "enabled": bool(settings.get("gcal_enabled")),
         # 保存済みの URL がどれか画面で確認できるように末尾だけ返す（全体は返さない）
         "url_tail": (settings.get("gas_url") or "").strip()[-17:],

@@ -3,29 +3,27 @@
 // - 気分転換：残り時間カウントダウン表示／勉強：達成まで終了ボタンが出ない
 // - 終了時にアラーム（ビープ）＋ブラウザ通知、タブタイトルにも残り時間を表示
 // - 没入(コンパクト)モードあり
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import * as api from '../api.js'
 import { notify } from '../components/notify.js'
 import Sf6Trainer from '../components/Sf6Trainer.jsx'
 import { playBeep, useNow } from '../components/useNow.js'
+import { BASE_TITLE } from '../lib/constants.js'
+import { usePolicy } from '../lib/sharedPoll.js'
+import { fmtMS } from '../lib/format.js'
+import { useAsyncAction } from '../lib/useAsyncAction.js'
 
-const SHORT_TASK_THRESHOLD = 40 // config.py と同じ（これ以下(分)は「短い課題」）
-const BASE_TITLE = 'Focus & Cafe Roulette'
+const fmt = (ms) => fmtMS(ms / 1000)
 
-function fmt(ms) {
-  const m = Math.floor(ms / 60000)
-  const s = Math.floor((ms % 60000) / 1000)
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
-function Active({ state, compactMode, setCompactMode, onStateChange }) {
+function Active({ state, compactMode, setCompactMode, onStateChange, showToast }) {
   const now = useNow(200)
   const playedRef = useRef(false)
-  const [busy, setBusy] = useState(false)
+  const [run, busy] = useAsyncAction(showToast)
+  const shortTaskMin = usePolicy().short_task_threshold_min
 
   const t = state.current_task
   const showTimer = t?.['カテゴリ'] === '気分転換'
-  const isShort = t?.['カテゴリ'] === '勉強' && t?.duration <= SHORT_TASK_THRESHOLD
+  const isShort = t?.['カテゴリ'] === '勉強' && t?.duration <= shortTaskMin
   const startMs = (state.start_time ?? Date.now() / 1000) * 1000
   const endMs = startMs + (t?.duration ?? 0) * 60000
   const remain = Math.max(0, endMs - now)
@@ -59,22 +57,15 @@ function Active({ state, compactMode, setCompactMode, onStateChange }) {
     return (
       <div>
         <p>実行中のタスクがありません。</p>
-        <button onClick={async () => onStateChange(await api.patchState({ page: 'dashboard' }))}>
+        <button type="button" onClick={() => run(async () => onStateChange(await api.patchState({ page: 'dashboard' })))}>
           ダッシュボードへ戻る
         </button>
       </div>
     )
   }
 
-  const guard = (fn) => async () => {
-    if (busy) return
-    setBusy(true)
-    try {
-      onStateChange(await fn())
-    } finally {
-      setBusy(false)
-    }
-  }
+  // 終了・短縮・SOS：本体の返事を待って画面を切り替える。失敗は「⚠️ 理由」（押せないまま固まらない）
+  const guard = (fn) => () => run(async () => onStateChange(await fn()))
   const doFinish = guard(() => api.finishTask())
   const doShorten = guard(() => api.shortenTask())
   const doSos = guard(() => api.sosTask())
@@ -83,7 +74,7 @@ function Active({ state, compactMode, setCompactMode, onStateChange }) {
   if (compactMode) {
     return (
       <div>
-        <button className="small" onClick={() => setCompactMode(false)}
+        <button type="button" className="small" onClick={() => setCompactMode(false)}
                 title="終了する場合はここを押して元の画面に戻ってください">
           🗖 拡大表示に戻す
         </button>
@@ -108,7 +99,7 @@ function Active({ state, compactMode, setCompactMode, onStateChange }) {
   // ===== 通常表示（フルサイズ） =====
   return (
     <div>
-      <button className="small" onClick={() => setCompactMode(true)} title="没入表示（背景メイン）にする">
+      <button type="button" className="small" onClick={() => setCompactMode(true)} title="没入表示（背景メイン）にする">
         🗕
       </button>
       <h1 className="active-title">{t['タスク']}</h1>
@@ -124,7 +115,7 @@ function Active({ state, compactMode, setCompactMode, onStateChange }) {
       ) : finished ? (
         <div className="timer-done">
           {'✅ 規定時間クリア！ここからは延長戦。\n終了を押すまでの時間もすべて記録されます。'}
-          <div className="timer-big" style={{ marginTop: 8 }}>＋{fmt(overtime)}</div>
+          <div className="timer-big u-mt8">＋{fmt(overtime)}</div>
         </div>
       ) : (
         <div className="timer-stoic">
@@ -144,16 +135,16 @@ function Active({ state, compactMode, setCompactMode, onStateChange }) {
       <div className="two-btn">
         {/* 勉強は達成まで終了ボタンを出さない（気分転換は常に出す） */}
         {(showTimer || finished) ? (
-          <button className="primary" onClick={doFinish} disabled={busy}>
+          <button type="button" className="primary" onClick={doFinish} disabled={busy}>
             ■ 終了して記録する
           </button>
         ) : (
           <div />
         )}
         {isShort ? (
-          <button onClick={doShorten} disabled={busy}>🔁 終了してもう1回抽選する</button>
+          <button type="button" onClick={doShorten} disabled={busy}>🔁 終了してもう1回抽選する</button>
         ) : t['カテゴリ'] === '勉強' ? (
-          <button onClick={doSos} disabled={busy}>🚨 集中切れ！(SOS)</button>
+          <button type="button" onClick={doSos} disabled={busy}>🚨 集中切れ！(SOS)</button>
         ) : (
           <div />
         )}
@@ -161,8 +152,8 @@ function Active({ state, compactMode, setCompactMode, onStateChange }) {
 
       {/* 短い課題でもSOSは使えるように別行で用意（既存と同じ） */}
       {isShort && (
-        <div style={{ marginTop: 12 }}>
-          <button style={{ width: '100%' }} onClick={doSos} disabled={busy}>
+        <div className="u-mt12">
+          <button type="button" className="u-w100" onClick={doSos} disabled={busy}>
             🚨 集中切れ！(SOS)
           </button>
         </div>

@@ -5,36 +5,27 @@
 - 制限中は 習慣の削除・無効化・曜日を減らす・時間帯を短くする・まだ終わっていない今日の必須の削除 ができない
 - 追加・延長・名前の変更はいつでもできる。ノルマが全部終わっていれば自由
 """
-from datetime import date, datetime
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from pydantic import ValidationError
 
-from app import crud, gate_api, main, models, todo_api
-
-TODAY = date.today().isoformat()
-WD = date.today().weekday()
+from app import clock, crud, focus_api, gate_api, models, schemas, todo_api
+from app.services import gate, google_events, quota
 
 
 @pytest.fixture()
-def db():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    models.Base.metadata.create_all(engine)
-    s = sessionmaker(bind=engine)()
-    gate_api.ensure_gate_defaults(s)
-    crud.set_setting(s, "todo_v1_migrated", True)       # 既定のやることを入れない（このテストの項目だけにする）
-    crud.set_setting(s, "todo_v1_cleanup_done", True)
-    s.add(models.TodoItem(kind="must", title="ES提出", date=TODAY, enabled=True, created=""))
-    s.add(models.TodoItem(kind="habit", title="英語", weekdays=f"{WD},{(WD + 1) % 7}", start="10:00", end="11:00",
+def db(empty_db, today):
+    s = empty_db
+    wd = clock.today().weekday()
+    gate.ensure_gate_defaults(s)
+    s.add(models.TodoItem(kind="must", title="ES提出", date=today, enabled=True, created=""))
+    s.add(models.TodoItem(kind="habit", title="英語", weekdays=f"{wd},{(wd + 1) % 7}", start="10:00", end="11:00",
                           enabled=True, created=""))
-    crud.set_setting(s, todo_api.DAY_SETUP_KEY, TODAY)   # 「今日を始める」は済み
+    crud.set_setting(s, todo_api.DAY_SETUP_KEY, today)   # 「今日を始める」は済み
+    gate.publish_gate(s)   # gate_today を書く（未完了＝制限中）
     s.commit()
-    gate_api.gate_state(s)   # gate_today を書く（未完了＝制限中）
-    yield s
-    s.close()
+    return s
 
 
 def _habit(db):
@@ -59,9 +50,10 @@ def _locked(fn, *a):
 
 
 # ---------- 設定 ----------
-def test_protected_settings_cannot_be_written(db):
+def test_protected_settings_cannot_be_written(db, today):
+    TODAY = today
     forged = {"date": TODAY, "tasks_done": True, "game_unlocked": True, "site_unlocked": True,
-              "updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+              "updated": clock.now().strftime("%Y-%m-%d %H:%M:%S")}
     for chg in ({"gate_today": forged},
                 {"emergency_unlock_day": {"date": TODAY, "gates": "game+site", "start": "00:00", "end": "23:59"}},
                 {"block_off_date": TODAY},
@@ -75,13 +67,16 @@ def test_protected_settings_cannot_be_written(db):
 
 # ---------- 今日の状態 ----------
 def test_state_patch_only_page_and_target(db):
+    with pytest.raises(ValidationError):                       # 画面から変えられない項目は 422
+        schemas.StatePatch(study_time_total=999)
     with pytest.raises(HTTPException) as e:
-        main.patch_state({"study_time_total": 999}, db)
-    assert e.value.status_code == 400
-    main.patch_state({"target_value": 120, "target_locked": True}, db)
-    _locked(main.patch_state, {"target_value": 0}, db)          # 確定後は変えられない
-    _locked(main.patch_state, {"target_locked": False}, db)     # 確定の取り消し不可
-    assert main.patch_state({"page": "dashboard"}, db)["page"] == "dashboard"
+        focus_api.patch_state(schemas.StatePatch(target_value=10), db)   # 下限より小さい目標
+    assert e.value.status_code == 422
+    P = schemas.StatePatch
+    focus_api.patch_state(P(target_value=120, target_locked=True), db)
+    _locked(focus_api.patch_state, P(target_value=60), db)      # 確定後は変えられない
+    _locked(focus_api.patch_state, P(target_locked=False), db)  # 確定の取り消し不可
+    assert focus_api.patch_state(P(page="dashboard"), db)["page"] == "dashboard"
 
 
 # ---------- やること ----------
@@ -89,7 +84,7 @@ def test_locked_habit_cannot_be_weakened(db):
     h = _habit(db)
     _locked(todo_api.update_item, h.id, _body(h, enabled=False), db)
     _locked(todo_api.update_item, h.id, _body(h, end="10:30"), db)            # 短くする
-    _locked(todo_api.update_item, h.id, _body(h, weekdays=[WD]), db)          # 曜日を減らす
+    _locked(todo_api.update_item, h.id, _body(h, weekdays=[clock.today().weekday()]), db)   # 曜日を減らす
     _locked(todo_api.update_item, h.id, _body(h, kind="periodic"), db)        # 種類を変える
     _locked(todo_api.delete_item, h.id, db)
     from app import life_api
@@ -102,10 +97,10 @@ def test_locked_habit_cannot_be_weakened(db):
 def test_locked_must_cannot_be_removed(db):
     m = _must(db)
     _locked(todo_api.delete_item, m.id, db)
-    _locked(todo_api.replace_must_titles, db, [])
+    _locked(quota.replace_must_titles, db, [])
     _locked(todo_api.update_item, m.id, _body(m, enabled=False), db)
     # 追加はできる（既存を残したまま）
-    todo_api.replace_must_titles(db, ["ES提出", "面接準備"])
+    quota.replace_must_titles(db, ["ES提出", "面接準備"])
     db.commit()
     assert {x.title for x in db.query(models.TodoItem).filter_by(kind="must")} == {"ES提出", "面接準備"}
 
@@ -113,48 +108,106 @@ def test_locked_must_cannot_be_removed(db):
 def test_first_day_setup_can_replace_must(db):
     crud.set_setting(db, todo_api.DAY_SETUP_KEY, "2000-01-01")   # 今日はまだ「今日を始める」前
     db.commit()
-    todo_api.replace_must_titles(db, [])
-    db.commit()
+    out = todo_api.confirm_day_setup(todo_api.DaySetupBody(rows=[]), db)   # その日の最初の確定だけは入れ替えられる
+    assert out["done"] is True
     assert db.query(models.TodoItem).filter_by(kind="must").count() == 0
 
 
+def test_must_replace_before_day_setup_is_still_locked(db):
+    """「今日を始める」の前でも、貼り付け欄・制限タブからの差し替えで未完了の必須は消せない（2026-11-08 強化）"""
+    crud.set_setting(db, todo_api.DAY_SETUP_KEY, "2000-01-01")
+    db.commit()
+    _locked(quota.replace_must_titles, db, [])
+    _locked(todo_api.replace_must, "", db)
+    _locked(gate_api.set_config, gate_api.ConfigBody(required=[]), db)
+    db.rollback()
+    assert db.query(models.TodoItem).filter_by(kind="must").count() == 1
+
+
+def test_second_day_setup_cannot_remove_unfinished_must(db):
+    """2回目の「今日を始める」（画面を開き直して確定）では、制限中は未完了の必須を消せない"""
+    _locked(todo_api.confirm_day_setup, todo_api.DaySetupBody(rows=[]), db)
+
+
 def test_free_when_quota_done(db, monkeypatch):
-    monkeypatch.setattr(todo_api, "quota_done_now", lambda db: True)
+    monkeypatch.setattr(quota, "quota_done_now", lambda db: True)
     h = _habit(db)
     todo_api.update_item(h.id, _body(h, enabled=False), db)
     todo_api.delete_item(h.id, db)
-    todo_api.replace_must_titles(db, [])
+    quota.replace_must_titles(db, [])
 
 
-def test_stale_gate_counts_as_locked(db):
-    gt = dict(crud.get_all_settings(db)["gate_today"], tasks_done=True, updated="2000-01-01 00:00:00")
+def test_forged_gate_today_does_not_unlock_edits(db):
+    """制限中かどうかは、やることの完了記録からその場で数える（gate_today の値は見ない）"""
+    gt = dict(crud.get_all_settings(db)["gate_today"], tasks_done=True)
     crud.set_setting(db, "gate_today", gt)
     db.commit()
-    assert todo_api.quota_done_now(db) is False
+    assert quota.quota_done_now(db) is False
+    _locked(todo_api.delete_item, _must(db).id, db)
 
 
-def test_switch_off_stamps_today_and_resets_next_day(db, monkeypatch):
+def test_switch_off_stamps_today_and_resets_next_day(db, today):
     from app import policy
     chg = gate_api.stamp_switches({"block_enabled": False})
-    assert chg == {"block_enabled": False, "block_off_date": TODAY}
+    assert chg == {"block_enabled": False, "block_off_date": today}
     assert gate_api.stamp_switches({"site_block_enabled": True})["site_block_off_date"] == ""
-    # 前の日にオフにしたもの → gate_state がオンに戻す
+    # 前の日にオフにしたもの → publish_gate（60秒ごと・書く API の最後）がオンに戻す
     crud.set_setting(db, "block_enabled", False)
     crud.set_setting(db, "block_off_date", "2000-01-01")
     db.commit()
-    gate_api.gate_state(db)
+    assert gate.gate_state(db)["enabled"] is True        # 読むだけの判定でも有効として扱う
+    assert crud.get_setting(db, "block_enabled") is False    # 読むだけでは書き戻さない
+    gate.publish_gate(db)
+    db.commit()
     s = crud.get_all_settings(db)
     assert s["block_enabled"] is True and policy.block_active(s, "game")
 
 
 def test_calendar_exemption_caps_length_but_not_count(db, monkeypatch):
-    from app import gcal_sync
     created = "2000-01-01T00:00:00"
     events = [{"title": f"株式会社テスト 面接{i}", "allday": False, "start": f"{9 + i}:00", "end": f"{9 + i}:30",
                "created": created, "recurring": False, "ownedByMe": True} for i in range(5)]                       # 同じ週に5件でも全部対象
     events.append({"title": "インターン（終日相当）", "allday": False, "start": "09:00", "end": "18:00",
                    "created": created, "recurring": False, "ownedByMe": True})                                     # 180分を超えるものは対象外
-    monkeypatch.setattr(gcal_sync, "google_events_for", lambda db, d: events)
-    ws = gate_api.exemption_windows(db, TODAY)
+    monkeypatch.setattr(google_events, "google_events_for", lambda db, d: events)
+    ws = gate.exemption_windows(db, clock.today_str())
     assert len([w for w in ws if "面接" in w["title"]]) == 5
     assert not any("インターン" in w["title"] for w in ws)
+
+
+def test_new_must_relocks_workers_immediately(db, today):
+    """必須を足したら、その場で gate_today も「未完了」になる（60秒待たない）"""
+    todo_api.check_item(todo_api.CheckBody(item_id=_must(db).id), db)
+    db.query(models.TodoItem).filter_by(kind="habit").delete()
+    gate.publish_gate(db)
+    db.commit()
+    assert crud.get_setting(db, "gate_today")["tasks_done"] is True
+    todo_api.create_item(todo_api.ItemBody(kind="must", title="追加の必須"), db)
+    assert crud.get_setting(db, "gate_today")["tasks_done"] is False
+
+
+def test_check_past_must_uses_its_own_date(db, today):
+    """昨日の必須を完了にすると、昨日の日付で記録する（今日の日付で記録しない）"""
+    y = clock.shift_day(today, -1)
+    db.add(models.TodoItem(kind="must", title="昨日のES", date=y, enabled=True, created=""))
+    db.commit()
+    it = db.query(models.TodoItem).filter_by(title="昨日のES").one()
+    todo_api.check_item(todo_api.CheckBody(item_id=it.id), db)
+    assert quota.completion(db, it.id, y) is not None
+    assert quota.completion(db, it.id, today) is None
+
+
+def test_habit_api_validation(db):
+    """習慣の登録：曜日の範囲外・時刻の形・開始＝終了は 422"""
+    from app import life_habits
+    with pytest.raises(ValidationError):
+        life_habits.HabitBody(title="x", start="10:00", end="11:00", weekdays=[7, 9])
+    with pytest.raises(ValidationError):
+        life_habits.HabitBody(title="x", start="25:00", end="11:00", weekdays=[1])
+    with pytest.raises(HTTPException) as e:
+        life_habits.create_habit(life_habits.HabitBody(title="x", start="10:00", end="10:00", weekdays=[1]), db)
+    assert e.value.status_code == 422
+    with pytest.raises(ValidationError):
+        todo_api.ItemBody(kind="weird", title="x")
+    with pytest.raises(ValidationError):
+        todo_api.CheckBody(item_id=1, level="half")

@@ -2,29 +2,52 @@
 // データは必ずAPI経由で読み書きする（ブラウザ内には持たない）方針。
 // 本体へは Vite の proxy（vite.config.js）が中継するので、URL は同じオリジンの相対パス（/api/...）で書く。
 // 本体の番号（8000 など）は画面のコードに書かない。
+// 名前の付け方：get（読む）/ add（足す）/ update・set（変える）/ delete（消す）/ その他は「動詞＋対象」
 
-async function request(path, options = {}) {
-  // 退場したタブ（App.jsx の takeover）からは通信しない（裏で動き続けて重くなるのを防ぐ）
-  if (window.fcDead) throw new Error('このタブは閉じられました')
+const DEFAULT_TIMEOUT_MS = 30000    // 本体が返事をしないまま待ち続けないように
+const LONG_TIMEOUT_MS = 120000      // AI の審査・Google／Notion との同期・取り込みなど、時間がかかるもの
+
+// 失敗の返事から理由（FastAPI の detail）を取り出す。JSON でなければ null
+async function readDetail(res) {
+  try {
+    const j = await res.json()
+    if (j?.detail) return typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)
+  } catch { /* JSON でない＝ Vite の proxy などが返したもの */ }
+  return null
+}
+
+// URL の問い合わせ部分（?a=1&b=2）。値が空・null のものは送らない
+function query(params) {
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) if (v !== '' && v != null) q.append(k, String(v))
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+const enc = encodeURIComponent
+
+async function request(path, { timeout = DEFAULT_TIMEOUT_MS, ...options } = {}) {
+  // 待機中のタブ（lib/tabGuard.js・main.jsx）からは通信しない（裏で動き続けて重くなるのを防ぐ）
+  if (window.fcDead) throw new Error('このタブは待機中です')
   // JSON を送るときだけ Content-Type を付ける（FormData はブラウザが境界つきで付ける）。呼び出し側の headers は足し合わせる
   const headers = { ...(typeof options.body === 'string' ? { 'Content-Type': 'application/json' } : {}),
     ...(options.headers ?? {}) }
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), timeout)
   let res
   try {
-    res = await fetch(path, { ...options, headers })
-  } catch {
+    res = await fetch(path, { ...options, headers, signal: ctrl.signal })
+  } catch (e) {
+    if (e?.name === 'AbortError') throw new Error('本体の返事が時間内に来ませんでした（もう一度試してください）')
     // ネットワークレベルの失敗（バックエンドが起動していない等）
-    // → App.jsx がこのイベントを拾って「⚠️ サーバーに接続できていません」バナーを出す
+    // → App.jsx がこのイベントを拾って「サーバーに接続できていません」バナーを出す
     window.dispatchEvent(new Event('fc-net-down'))
     throw new Error('サーバーに接続できません（start_all.bat を実行してください）')
+  } finally {
+    clearTimeout(timer)
   }
   if (res.status === 502 || res.status === 504) {
     // 本体が自分で返した 502（Google 連携・AI の失敗）なら理由（detail）が JSON で入っているので、それを表示する
-    let detail = null
-    try {
-      const j = await res.json()
-      if (j?.detail) detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)
-    } catch { /* JSON でない＝ Vite の proxy が返したもの */ }
+    const detail = await readDetail(res)
     if (detail) {
       window.dispatchEvent(new Event('fc-net-up'))
       throw new Error(detail)
@@ -35,26 +58,31 @@ async function request(path, options = {}) {
   }
   window.dispatchEvent(new Event('fc-net-up'))  // 返事があった＝接続は生きている
   if (!res.ok) {
-    // サーバーが返した具体的な理由（detail）があればそれを表示する
-    let msg = `APIエラー: ${res.status} ${res.statusText}`
-    try {
-      const j = await res.json()
-      if (j?.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail)
-    } catch { /* JSONでない場合はそのまま */ }
-    throw new Error(msg)
+    // サーバーが返した具体的な理由（detail）があればそれを表示する（制限中に断られた 423 もここ）
+    const detail = await readDetail(res)
+    const err = new Error(detail ?? `APIエラー: ${res.status} ${res.statusText}`)
+    err.status = res.status
+    throw err
   }
+  if (res.status === 204) return null   // 中身のない成功
   return res.json()
 }
 
+const send = (method, path, body, opts = {}) =>
+  request(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...opts })
+const post = (path, body, opts) => send('POST', path, body, opts)
+const put = (path, body, opts) => send('PUT', path, body, opts)
+const patch = (path, body, opts) => send('PATCH', path, body, opts)
+const del = (path, opts) => send('DELETE', path, undefined, opts)
+const LONG = { timeout: LONG_TIMEOUT_MS }
+
 // ---------- 設定 ----------
 export const getSettings = () => request('/api/settings')
-export const updateSettings = (changes) =>
-  request('/api/settings', { method: 'PUT', body: JSON.stringify(changes) })
+export const updateSettings = (changes) => put('/api/settings', changes)
 
 // ---------- 今日の状態 ----------
 export const getState = () => request('/api/state')
-export const patchState = (changes) =>
-  request('/api/state', { method: 'PATCH', body: JSON.stringify(changes) })
+export const patchState = (changes) => patch('/api/state', changes)
 
 // ---------- 履歴 ----------
 export const getLogs = () => request('/api/logs')
@@ -63,228 +91,235 @@ export const getLogs = () => request('/api/logs')
 export const getGameStatus = () => request('/api/game/status')
 
 // ---------- ルーレット ----------
-export const rollRoulette = () =>
-  request('/api/roulette/roll', { method: 'POST' })
-export const chooseTask = (category, task) =>
-  request('/api/roulette/choose', {
-    method: 'POST',
-    body: JSON.stringify({ category, task }),
-  })
+export const rollRoulette = () => post('/api/roulette/roll')
+export const chooseTask = (category, task) => post('/api/roulette/choose', { category, task })
 
 // ---------- 集中モード ----------
-export const finishTask = () => request('/api/task/finish', { method: 'POST' })
-export const shortenTask = () => request('/api/task/shorten', { method: 'POST' })
-export const sosTask = () => request('/api/task/sos', { method: 'POST' })
-export const sosDone = () => request('/api/sos/done', { method: 'POST' })
+export const finishTask = () => post('/api/task/finish')
+export const shortenTask = () => post('/api/task/shorten')
+export const sosTask = () => post('/api/task/sos')
+export const finishSos = () => post('/api/sos/done')
 
 // ---------- ふりかえり ----------
-export const finishReview = (body) =>
-  request('/api/review/finish', { method: 'POST', body: JSON.stringify(body) })
+export const finishReview = (body) => post('/api/review/finish', body)
 
 // ---------- 背景画像 ----------
 export function uploadBackground(file) {
   const form = new FormData()
   form.append('file', file)
   // multipart は Content-Type をブラウザに任せる（request は文字列の body のときだけ JSON 用を付ける）
-  return request('/api/background/upload', { method: 'POST', body: form })
+  return request('/api/background/upload', { method: 'POST', body: form, ...LONG })
 }
-export const deleteBackground = (fname) =>
-  request(`/api/background/${encodeURIComponent(fname)}`, { method: 'DELETE' })
+export const deleteBackground = (fname) => del(`/api/background/${enc(fname)}`)
 
 // ---------- 全データリセット ----------
-export const resetAll = () => request('/api/reset', { method: 'POST' })
+export const resetAll = () => post('/api/reset')
 
-// ---------- ライフ（生活ログ） ----------
+// ---------- 今日のまとめ・集計 ----------
 export const getBriefing = () => request('/api/briefing')
-export const makeAiDayPlan = () =>
-  request('/api/briefing/ai_plan', { method: 'POST' })
+export const makeAiDayPlan = () => post('/api/briefing/ai_plan', undefined, LONG)
 export const getWeekText = () => request('/api/export/week_text')
 export const getStudyAverages = () => request('/api/stats/study_averages')
-export const getRecentStats = (days = 14) => request(`/api/stats/recent?days=${days}`)
+export const getRecentStats = (days = 14) => request(`/api/stats/recent${query({ days })}`)
 
-// ---------- 📋 やること統合（must / habit / periodic） ----------
+// ---------- やること（必須 must / 習慣 habit / 週単位 periodic） ----------
 export const getTodoToday = () => request('/api/todo/today')
 export const checkTodo = (itemId, done, level = 'full') =>
-  request('/api/todo/check', { method: 'POST', body: JSON.stringify({ item_id: itemId, done, level }) })
+  post('/api/todo/check', { item_id: itemId, done, level })
 // 今日の必須を丸ごと差し替え（1行1件のプレーンテキスト。当日の完了記録は同名なら引き継ぐ）
 export const replaceMust = (text) =>
-  request('/api/todo/must/replace', {
-    method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: text,
-  })
+  request('/api/todo/must/replace', { method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: text })
 
 // 起動時の「今日の必須」入力画面（その日に初めて開いたときだけ。done=true なら出さない）
 export const getDaySetup = () => request('/api/todo/day_setup')
 // rows: [{title, tag, due, must, asg_id}]（締切が今日・明日・期限切れの行は自動で必須）
 // done：起動画面で「✓ 終わった」を押した繰り越し行の key（"m12" / "a5"）
-export const confirmDaySetup = (rows, done = []) =>
-  request('/api/todo/day_setup', { method: 'POST', body: JSON.stringify({ rows, done }) })
+export const confirmDaySetup = (rows, done = []) => post('/api/todo/day_setup', { rows, done })
 export const getRouletteTags = () => request('/api/assignments/tags')
-
-// ---------- 🔒 サイト制限ゲート（今日のノルマ） ----------
-export const getGateStatus = () => request('/api/gate/status')
-// 🔐 制限タブ：解除申請（AI審査）・履歴・ブロック記録
-export const requestUnlock = (reason, start, end) =>
-  request('/api/gate/emergency_unlock', { method: 'POST',
-    body: JSON.stringify({ reason, gates: 'game+site', start, end }) })
-export const getUnlockLog = () => request('/api/gate/unlock_log')
-// 💼 面接などの特例（Claude 審査。2026-11-03）
-export const getExemptions = () => request('/api/gate/exemptions')
-export const requestExemption = (body) =>
-  request('/api/gate/exemption_request', { method: 'POST', body: JSON.stringify(body) })
-export const cancelExemption = (id) =>
-  request(`/api/gate/exemption_request/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
-export const getBlockedLog = () => request('/api/gate/blocked_log')
-export const setGateConfig = (body) =>
-  request('/api/gate/config', { method: 'POST', body: JSON.stringify(body) })
-export const setHabitMinAction = (title, text) =>
-  request('/api/habits/min_action', { method: 'PUT', body: JSON.stringify({ title, text }) })
-
-// ---------- 小窓（quick_widget）の再表示 ----------
-export const getWidgetStatus = () => request('/api/widget/status')
-export const showWidget = () => request('/api/widget/show', { method: 'POST' })
-// 小窓にタスク名を渡してタイマーを開始させる（閉じていれば起動して最初の ping で指示）
-export const widgetStart = (task) =>
-  request('/api/widget/start', { method: 'POST', body: JSON.stringify({ task }) })
 // いま取り組むべき習慣（時間帯内・未完了）。habit=null なら無し
 export const getCurrentHabit = () => request('/api/todo/current_habit')
 
+// ---------- 制限（サイト・ゲーム）と解除 ----------
+export const getGateStatus = () => request('/api/gate/status')
+// 制限などの決まりの一覧（ゲームの時間帯・特例の種類など。古い本体には無い＝ 404）
+export const getPolicy = () => request('/api/policy')
+// 解除の申請（AI 審査。最大 1 分ほどかかる）・履歴・ブロックの記録
+export const requestUnlock = (reason, start, end) =>
+  post('/api/gate/emergency_unlock', { reason, gates: 'game+site', start, end }, LONG)
+export const getUnlockLog = () => request('/api/gate/unlock_log')
+// 面接などの特例（AI 審査）
+export const getExemptions = () => request('/api/gate/exemptions')
+export const requestExemption = (body) => post('/api/gate/exemption_request', body, LONG)
+export const cancelExemption = (id) => post(`/api/gate/exemption_request/${enc(id)}/cancel`)
+export const getBlockedLog = () => request('/api/gate/blocked_log')
+export const setGateConfig = (body) => post('/api/gate/config', body)
+
+// ---------- 小窓（quick_widget） ----------
+export const getWidgetStatus = () => request('/api/widget/status')
+export const showWidget = () => post('/api/widget/show')
+// 小窓にタスク名を渡してタイマーを開始させる（閉じていれば起動して最初の ping で指示）
+// 開始・停止を頼んだあとは、計測状態をすぐ読み直してもらう（lib/widgetStatus.js が 'fc-widget-changed' を聞く）
+const widgetChanged = (r) => { window.dispatchEvent(new Event('fc-widget-changed')); return r }
+export const startWidgetTimer = (task) => post('/api/widget/start', { task }).then(widgetChanged)
+// 小窓のタイマーを止めて記録させる（画角外の習慣の「終了」ボタンなど）
+// 止めたら 'fc-widget-stop-requested'（lib/widgetStatus.js：経過の表示をすぐ止め、「止めました」を出す）
+export const stopWidgetTimer = () => post('/api/widget/stop').then((r) => {
+  window.dispatchEvent(new CustomEvent('fc-widget-stop-requested', { detail: { task: r?.task || '' } }))
+  return widgetChanged(r)
+})
+
+// ---------- ⏱ 自動のタイマー（backend/app/autotimer_api.py。答えは PC の中からだけ） ----------
+export const getAutoTimerStatus = () => request('/api/autotimer/status')
+export const getAutoTimerPending = () => request('/api/autotimer/pending')
+export const answerAutoTimer = (id, choice, habit = '') =>
+  post('/api/autotimer/answer', { id, choice, habit }).then(widgetChanged)
+export const setAutoTimerConfig = (enabled) => put('/api/autotimer/config', { enabled })
+
+// ---------- スマホ・iPad（Tailscale 経由。backend/app/remote_api.py・docs/PHONE.md） ----------
+export const getRemoteInfo = (detect = false) => request(`/api/remote/info${query({ detect: detect ? 'true' : '' })}`)
+export const setRemoteConfig = (body) => put('/api/remote/config', body)
+export const getRemoteSummary = () => request('/api/remote/summary')
+// スマホから PC の小窓のタイマーを始める（習慣は本体が 423 で断る）
+export const remoteStartTimer = (task) => post('/api/remote/start', { task }).then(widgetChanged)
+export const recordWake = (time = '') => post('/api/remote/wake', { time })
+export const recordSleep = (time = '') => post('/api/remote/sleep', { time })
+
 // ---------- 習慣 ----------
 export const getHabits = () => request('/api/habits')
-export const addHabit = (body) =>
-  request('/api/habits', { method: 'POST', body: JSON.stringify(body) })
-export const deleteHabit = (title) =>
-  request(`/api/habits/${encodeURIComponent(title)}`, { method: 'DELETE' })
-export const getHabitHistory = (days = 14) => request(`/api/habits/history?days=${days}`)
-export const getHabitDailyRates = (days = 7) => request(`/api/habits/daily_rates?days=${days}`)
-export const getLifeDay = (date) => request(`/api/life/day?date=${date}`)
+export const addHabit = (body) => post('/api/habits', body)
+export const deleteHabit = (title) => del(`/api/habits/${enc(title)}`)
+export const getHabitHistory = (days = 14) => request(`/api/habits/history${query({ days })}`)
+export const getHabitDailyRates = (days = 7) => request(`/api/habits/daily_rates${query({ days })}`)
+export const setHabitMinAction = (title, text) => put('/api/habits/min_action', { title, text })
+
+// ---------- 今日（生活の記録）・時間割・予定 ----------
+export const getLifeDay = (date) => request(`/api/life/day${query({ date })}`)
 
 export const getSchedule = () => request('/api/life/schedule')
-export const addScheduleBlock = (body) =>
-  request('/api/life/schedule', { method: 'POST', body: JSON.stringify(body) })
-export const updateScheduleBlock = (id, body) =>
-  request(`/api/life/schedule/${id}`, { method: 'PUT', body: JSON.stringify(body) })
-export const deleteScheduleBlock = (id) =>
-  request(`/api/life/schedule/${id}`, { method: 'DELETE' })
+export const addScheduleBlock = (body) => post('/api/life/schedule', body)
+export const updateScheduleBlock = (id, body) => put(`/api/life/schedule/${enc(id)}`, body)
+export const deleteScheduleBlock = (id) => del(`/api/life/schedule/${enc(id)}`)
 
-export const addLifeEvent = (body) =>
-  request('/api/life/events', { method: 'POST', body: JSON.stringify(body) })
-export const deleteLifeEvent = (id) =>
-  request(`/api/life/events/${id}`, { method: 'DELETE' })
-export const toggleLifeEventDone = (id, done) =>
-  request(`/api/life/events/${id}/done`, { method: 'POST', body: JSON.stringify({ done }) })
+export const addLifeEvent = (body) => post('/api/life/events', body)
+export const deleteLifeEvent = (id) => del(`/api/life/events/${enc(id)}`)
+export const setLifeEventDone = (id, done) => post(`/api/life/events/${enc(id)}/done`, { done })
 
-export const addLifeEntry = (body) =>
-  request('/api/life/entries', { method: 'POST', body: JSON.stringify(body) })
-export const deleteLifeEntry = (id) =>
-  request(`/api/life/entries/${id}`, { method: 'DELETE' })
+export const addLifeEntry = (body) => post('/api/life/entries', body)
+export const deleteLifeEntry = (id) => del(`/api/life/entries/${enc(id)}`)
 
-// 休講の切り替え
-export const toggleCancellation = (date, blockId) =>
-  request('/api/life/cancel_toggle', {
-    method: 'POST',
-    body: JSON.stringify({ date, block_id: blockId }),
-  })
-
-// ---------- 課題（Notion風） ----------
-export const getAssignments = () => request('/api/assignments')
-export const addAssignment = (body) =>
-  request('/api/assignments', { method: 'POST', body: JSON.stringify(body) })
-export const updateAssignment = (id, body) =>
-  request(`/api/assignments/${id}`, { method: 'PUT', body: JSON.stringify(body) })
-export const deleteAssignment = (id) =>
-  request(`/api/assignments/${id}`, { method: 'DELETE' })
-
-// 毎週の課題（テンプレート）
-export const getRecurringAssignments = () => request('/api/assignments/recurring')
-export const addRecurringAssignment = (body) =>
-  request('/api/assignments/recurring', { method: 'POST', body: JSON.stringify(body) })
-export const updateRecurringAssignment = (id, body) =>
-  request(`/api/assignments/recurring/${id}`, { method: 'PUT', body: JSON.stringify(body) })
-export const deleteRecurringAssignment = (id) =>
-  request(`/api/assignments/recurring/${id}`, { method: 'DELETE' })
+// 休講の切り替え（その日だけ）
+export const toggleCancellation = (date, blockId) => post('/api/life/cancel_toggle', { date, block_id: blockId })
 
 // 集計（日次サマリー・週次レポート）
-export const getLifeSummary = (date) => request(`/api/life/summary?date=${date}`)
-export const getLifeWeek = (date) => request(`/api/life/week?date=${date}`)
+export const getLifeSummary = (date) => request(`/api/life/summary${query({ date })}`)
+export const getLifeWeek = (date) => request(`/api/life/week${query({ date })}`)
 
 // 月カレンダー・曜日振替
-export const getLifeCalendar = (month) => request(`/api/life/calendar?month=${month}`)
-export const setDayOverride = (body) =>
-  request('/api/life/override', { method: 'POST', body: JSON.stringify(body) })
+export const getLifeCalendar = (month) => request(`/api/life/calendar${query({ month })}`)
+export const setDayOverride = (body) => post('/api/life/override', body)
+
+// ---------- ルーレット項目（assignments） ----------
+// 書き込んだら 'fc-assignments-changed' を出す（lib/sharedPoll.js の共有の読み込みが読み直す）
+const assignmentsChanged = (r) => { window.dispatchEvent(new Event('fc-assignments-changed')); return r }
+export const getAssignments = () => request('/api/assignments')
+export const addAssignment = (body) => post('/api/assignments', body).then(assignmentsChanged)
+export const deleteAssignment = (id) => del(`/api/assignments/${enc(id)}`).then(assignmentsChanged)
+// 変更は必ずこれを使う：今の値の上に changes を重ねて全部送る
+// （PUT は全部の値を受け取り、送らなかった値は本体の既定値（重点なし・抽選に出す）に戻るため。
+//   以前は名前・期限・進捗だけを送る画面があり、重点（🔥）と「抽選に出さない」が消えていた）
+// item はルーレット項目の一覧（/api/assignments）の行、またはまとめ（/api/briefing）の行（due_date の代わりに due）
+export async function updateAssignmentFields(item, changes) {
+  let cur = item
+  if (!('focus' in cur) || !('enabled' in cur)) {
+    // 重点・抽選の値を持っていない行なら、一覧から今の値を読む（分からないまま既定値で上書きしない）
+    cur = (await getAssignments()).find((a) => a.id === item.id) ?? item
+  }
+  const body = {
+    title: cur.title, due_date: cur.due_date ?? cur.due ?? '', progress: cur.progress ?? 0, note: cur.note ?? '',
+    category: cur.category ?? 'その他', focus: !!cur.focus, enabled: cur.enabled !== false,
+    ...changes,
+  }
+  return put(`/api/assignments/${enc(item.id)}`, body).then(assignmentsChanged)
+}
+
+// 毎週の項目（テンプレート）
+export const getRecurringAssignments = () => request('/api/assignments/recurring')
+export const addRecurringAssignment = (body) => post('/api/assignments/recurring', body).then(assignmentsChanged)
+export const updateRecurringAssignment = (id, body) => put(`/api/assignments/recurring/${enc(id)}`, body).then(assignmentsChanged)
+export const deleteRecurringAssignment = (id) => del(`/api/assignments/recurring/${enc(id)}`).then(assignmentsChanged)
 
 // ---------- 就活（夏インターン・本選考） ----------
 export const getJobs = () => request('/api/jobs')
-export const addJob = (body) =>
-  request('/api/jobs', { method: 'POST', body: JSON.stringify(body) })
-export const updateJob = (id, body) =>
-  request(`/api/jobs/${id}`, { method: 'PUT', body: JSON.stringify(body) })
-export const deleteJob = (id) =>
-  request(`/api/jobs/${id}`, { method: 'DELETE' })
-export const addJobEvent = (body) =>
-  request('/api/jobs/events', { method: 'POST', body: JSON.stringify(body) })
-export const deleteJobEvent = (id) =>
-  request(`/api/jobs/events/${id}`, { method: 'DELETE' })
-export const addJobDoc = (body) =>
-  request('/api/jobs/docs', { method: 'POST', body: JSON.stringify(body) })
-export const updateJobDoc = (id, body) =>
-  request(`/api/jobs/docs/${id}`, { method: 'PUT', body: JSON.stringify(body) })
-export const deleteJobDoc = (id) =>
-  request(`/api/jobs/docs/${id}`, { method: 'DELETE' })
+export const addJob = (body) => post('/api/jobs', body)
+export const updateJob = (id, body) => put(`/api/jobs/${enc(id)}`, body)
+export const deleteJob = (id) => del(`/api/jobs/${enc(id)}`)
+export const addJobEvent = (body) => post('/api/jobs/events', body)
+export const deleteJobEvent = (id) => del(`/api/jobs/events/${enc(id)}`)
+export const addJobDoc = (body) => post('/api/jobs/docs', body)
+export const updateJobDoc = (id, body) => put(`/api/jobs/docs/${enc(id)}`, body)
+export const deleteJobDoc = (id) => del(`/api/jobs/docs/${enc(id)}`)
 
-// Google連携（Apps Script中継）
-export const gcalSync = () => request('/api/gcal/sync', { method: 'POST' })
+// ---------- Google 連携（Apps Script 中継） ----------
+export const syncGoogleCalendar = () => post('/api/gcal/sync', undefined, LONG)
 // Googleメインカレンダーの読み取り（表示専用。5分ごとに自動でも行われる）
-export const gcalPull = () => request('/api/gcal/pull', { method: 'POST' })
-export const gcalStatus = () => request('/api/gcal/status')
-export const gcalImportPhone = () =>
-  request('/api/gcal/import_phone', { method: 'POST' })
+export const pullGoogleCalendar = () => post('/api/gcal/pull', undefined, LONG)
+export const getGoogleSyncStatus = () => request('/api/gcal/status')
+export const importPhoneRecords = () => post('/api/gcal/import_phone', undefined, LONG)
 
 // ---------- 金銭管理（マネー） ----------
 export const getMoneyEntries = () => request('/api/money/entries')
-export const addMoneyEntry = (body) =>
-  request('/api/money/entries', { method: 'POST', body: JSON.stringify(body) })
-export const patchMoneyEntry = (id, body) =>
-  request(`/api/money/entries/${id}`, { method: 'PATCH', body: JSON.stringify(body) })
-export const buyMoneyWish = (id) =>
-  request(`/api/money/entries/${id}/buy`, { method: 'POST' })
-export const deleteMoneyEntry = (id) =>
-  request(`/api/money/entries/${id}`, { method: 'DELETE' })
-export const bulkAddMoneyEntries = (items) =>
-  request('/api/money/entries/bulk', { method: 'POST', body: JSON.stringify({ items }) })
-export const renameMoneyCategory = (oldName, newName) =>
-  request('/api/money/categories/rename', {
-    method: 'POST', body: JSON.stringify({ old: oldName, new: newName }),
-  })
-export const importMoneyBackup = (obj) =>
-  request('/api/money/backup/import', { method: 'POST', body: JSON.stringify(obj) })
+export const addMoneyEntry = (body) => post('/api/money/entries', body)
+export const patchMoneyEntry = (id, body) => patch(`/api/money/entries/${enc(id)}`, body)
+export const buyMoneyWish = (id) => post(`/api/money/entries/${enc(id)}/buy`)
+export const deleteMoneyEntry = (id) => del(`/api/money/entries/${enc(id)}`)
+export const bulkAddMoneyEntries = (items) => post('/api/money/entries/bulk', { items }, LONG)
+export const renameMoneyCategory = (oldName, newName) => post('/api/money/categories/rename', { old: oldName, new: newName })
+export const importMoneyBackup = (obj) => post('/api/money/backup/import', obj, LONG)
 export const exportMoneyBackup = () => request('/api/money/backup/export')
-export const resetAmazonEnrichment = () =>
-  request('/api/money/amazon/reset', { method: 'POST' })
+export const resetAmazonEnrichment = () => post('/api/money/amazon/reset')
 // 利用通知メールの自動取り込み
-export const moneyMailCheck = () =>
-  request('/api/money/mail/check', { method: 'POST' })
-export const moneyMailStatus = () => request('/api/money/mail/status')
-export const moneyMailBackfill = (since) =>
-  request('/api/money/mail/backfill', { method: 'POST', body: JSON.stringify({ since }) })
+export const checkMoneyMail = () => post('/api/money/mail/check', undefined, LONG)
+export const getMoneyMailStatus = () => request('/api/money/mail/status')
+export const backfillMoneyMail = (since) => post('/api/money/mail/backfill', { since }, LONG)
+// AI（Gemini）
+export const testMoneyAi = () => post('/api/money/ai/test', undefined, LONG)
+export const judgeMoneyEntry = (id) => post(`/api/money/ai/judge/${enc(id)}`, undefined, LONG)
+export const requestMoneyAiReview = () => post('/api/money/ai/review', undefined, LONG)
 
-export const moneyAiTest = () => request('/api/money/ai/test', { method: 'POST' })
-export const moneyAiJudge = (id) =>
-  request(`/api/money/ai/judge/${id}`, { method: 'POST' })
-export const moneyAiReview = () => request('/api/money/ai/review', { method: 'POST' })
-
-// ---------- 📷 Webカメラ在席判定・静止画記録（F22・2026-11-01 夜） ----------
+// ---------- Webカメラ在席判定 ----------
 export const getPresenceConfig = () => request('/api/presence/config')
-export const setPresenceConfig = (body) =>
-  request('/api/presence/config', { method: 'POST', body: JSON.stringify(body) })
-export const getPresenceDay = (date = '') => request(`/api/presence/day?date=${date}`)
-export const getPresenceWeek = (date = '') => request(`/api/presence/week?date=${date}`)
+export const setPresenceConfig = (body) => post('/api/presence/config', body)
+export const getPresenceDay = (date = '') => request(`/api/presence/day${query({ date })}`)
+export const getPresenceWeek = (date = '') => request(`/api/presence/week${query({ date })}`)
 export const getHabitOptions = () => request('/api/presence/habit_options')
 export const setHabitOption = (title, offCamera, minMinutes, recordOnly = false, cameraOff = false) =>
-  request('/api/presence/habit_options', { method: 'PUT',
-    body: JSON.stringify({ title, off_camera: offCamera, min_minutes: minMinutes, record_only: recordOnly, camera_off: cameraOff }) })
-export const requestCameraTest = () => request('/api/presence/camera_test', { method: 'POST' })
-export const getWebcamDays = () => request('/api/webcam/days')
-export const makeWebcamSummary = (date = '') =>
-  request('/api/webcam/summary', { method: 'POST', body: JSON.stringify({ date }) })
-// 小窓のタイマーを止めて記録させる（画角外の習慣の「終了」ボタン）
-export const widgetStop = () => request('/api/widget/stop', { method: 'POST' })
+  put('/api/presence/habit_options',
+    { title, off_camera: offCamera, min_minutes: minMinutes, record_only: recordOnly, camera_off: cameraOff })
+export const requestCameraTest = () => post('/api/presence/camera_test')
+// 顔の確からしさ・暗さの基準（下げる＝甘くする変更は制限中は 423・翌日から）
+export const setPresenceThresholds = (body) => post('/api/presence/thresholds', body)
+// 📷 カメラの映り方を確かめる（画像はメモリだけ・PC の中からだけ・2分で止まる）
+export const startPresencePreview = () => post('/api/presence/preview/start')
+export const stopPresencePreview = () => post('/api/presence/preview/stop')
+export const getPresencePreview = () => request('/api/presence/preview/state', { cache: 'no-store' })
+export const presencePreviewImageUrl = (seq) => `/api/presence/preview/frame.jpg?seq=${encodeURIComponent(seq)}`
+// 較正（10分の案内つき）
+export const getPresenceCalibration = () => request('/api/presence/calibration')
+export const startPresenceCalibration = () => post('/api/presence/calibration/start')
+export const stopPresenceCalibration = () => post('/api/presence/calibration/stop')
+export const finishPresenceCalibration = () => post('/api/presence/calibration/finish')
+export const stopPresenceEnforce = () => post('/api/presence/enforce/stop')
+// 勉強ではない状態の判定（スマホ・深くもたれた姿勢。本番から戻す・甘くするのは制限中 423・翌日から）
+export const getActivityState = () => request('/api/activity/state')
+export const setActivityEval = (label) => post('/api/activity/eval', { label })
+export const getActivityReport = () => request('/api/activity/report')
+export const suggestActivity = () => post('/api/activity/suggest', undefined, LONG)
+export const applyActivitySuggestion = () => post('/api/activity/thresholds/apply', undefined, LONG)
+export const setActivityStage = (stage) => post('/api/activity/stage', { stage })
+
+// ---------- Notion 連携（トークンは本体の SQLite にだけ保存。画面には返らない） ----------
+export const getNotionStatus = () => request('/api/notion/status')
+export const setNotionConfig = (body) => post('/api/notion/config', body)
+export const getNotionDatabases = () => request('/api/notion/databases', LONG)
+export const syncNotion = () => post('/api/notion/sync', undefined, LONG)
+export const linkNotionPage = (pageId, asgId) => post('/api/notion/link', { page_id: pageId, asg_id: asgId })

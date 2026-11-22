@@ -1,4 +1,4 @@
-import { pad2 } from '../lib/format.js'
+import { dayDiff, pad2 } from '../lib/format.js'
 // 利用明細CSVの取り込みロジック（旧 ikaseru/js/import.js の移植・純粋関数版）
 // Shift-JIS/UTF-8自動判別・列自動判定・店名→カテゴリ推定・重複検知
 
@@ -42,7 +42,9 @@ export function normalizeDate(s) {
   const m = String(s).trim().match(/(20\d{2})[/\-.年](\d{1,2})[/\-.月](\d{1,2})/)
   if (!m) return null
   const y = parseInt(m[1], 10); const mo = parseInt(m[2], 10); const d = parseInt(m[3], 10)
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
+  if (mo < 1 || mo > 12 || d < 1) return null
+  // その月に無い日（2/31・4/31 など）は日付ではない（Date は 3/3 などへ繰り越すので、月が変わったら外す）
+  if (new Date(y, mo - 1, d).getMonth() !== mo - 1) return null
   return `${y}-${pad2(mo)}-${pad2(d)}`
 }
 
@@ -89,20 +91,21 @@ export function autoDetectColumns(rows) {
   return { date: dc, amount: ac, desc: tc, cols: maxCols }
 }
 
-/* 店名 → カテゴリの自動推定（旧 CAT_KEYWORDS） */
+/* 店名 → カテゴリの自動推定。一覧の元は backend/app/money_rules.py の CAT_KEYWORDS（本体のメール取り込み・
+   取り込みツールが使う）。本体に一覧を返す API が無いので写しを持つ。変えるときは本体と両方を同じにする */
 const CAT_KEYWORDS = [
   [/セブン|ｾﾌﾞﾝ|ファミリーマート|ファミマ|ﾌｧﾐﾘ|ローソン|ﾛｰｿﾝ|ミニストップ|デイリーヤマザキ|スーパー|イオン|マルエツ|ライフ|西友|イトーヨーカドー|業務スーパー|オーケー/i, '食費'],
-  [/マクドナルド|ﾏｸﾄﾞ|モスバーガー|ケンタッキー|すき家|吉野家|松屋|サイゼリヤ|ガスト|バーミヤン|くら寿司|スシロー|スターバックス|ｽﾀｰﾊﾞ|ドトール|タリーズ|カフェ|ラーメン|食堂|レストラン|居酒屋|UBER\s*EATS|出前館/i, '外食'],
-  [/JR|ジェイアール|メトロ|地下鉄|鉄道|電鉄|バス|タクシー|SUICA|ｽｲｶ|PASMO|モバイルスイカ|ETC|高速道路/i, '交通'],
+  [/マクドナルド|ﾏｸﾄﾞ|モスバーガー|モスバ|ケンタッキー|すき家|吉野家|松屋|サイゼリヤ|ガスト|バーミヤン|くら寿司|スシロー|スターバックス|ｽﾀｰﾊﾞ|ドトール|タリーズ|カフェ|ラーメン|食堂|レストラン|居酒屋|UBER\s*EATS|出前館/i, '外食'],
+  [/JR|ジェイアール|メトロ|地下鉄|鉄道|電鉄|バス|タクシー|SUICA|ｽｲｶ|PASMO|モバイルスイカ|ETC|高速道路|えきねっと/i, '交通'],
   [/マツモトキヨシ|ﾏﾂﾓﾄｷﾖｼ|ウエルシア|スギ薬局|ツルハ|ココカラ|ドラッグ|ダイソー|セリア|キャンドゥ|ニトリ|無印良品|カインズ|ホームセンター/i, '日用品'],
   [/書店|ブックオフ|BOOK|紀伊國屋|ジュンク|有隣堂|UDEMY|スクール|講座/i, '勉強・自己投資'],
-  [/NETFLIX|SPOTIFY|APPLE\s*COM\s*BILL|APPLE\.COM\/BILL|GOOGLE|YOUTUBE|AMAZON\s*PRIME|PRIME\s*VIDEO|DAZN|HULU|U-NEXT|ニコニコ|携帯|ドコモ|DOCOMO|SOFTBANK|ソフトバンク|楽天モバイル|UQ|電気|ガス|水道|家賃|NHK/i, '固定費'],
+  [/NETFLIX|SPOTIFY|APPLE\s*COM\s*BILL|APPLE\.COM\/BILL|GOOGLE|YOUTUBE|AMAZON\s*PRIME|Amazonプライム|PRIME\s*VIDEO|DAZN|HULU|U-NEXT|ニコニコ|携帯|ドコモ|DOCOMO|SOFTBANK|ソフトバンク|楽天モバイル|UQ|電気|ガス|水道|家賃|NHK/i, '固定費'],
   [/STEAM|NINTENDO|任天堂|PLAYSTATION|ゲーム|カラオケ|映画|TOHO|イオンシネマ|ライブ|チケット/i, '趣味・娯楽'],
   [/ユニクロ|UNIQLO|ジーユー|しまむら|ZOZO|ABCマート/i, '衣服'],
   [/病院|クリニック|歯科|調剤|内科|皮膚科|眼科|整骨/i, '健康・医療'],
 ]
 
-export function suggestCategory(desc, shopMap, cats) {
+function suggestCategory(desc, shopMap, cats) {
   const d = String(desc || '').trim()
   if (d && shopMap[d] && cats.includes(shopMap[d])) return shopMap[d]
   const d2 = d.normalize ? d.normalize('NFKC') : d
@@ -113,14 +116,9 @@ export function suggestCategory(desc, shopMap, cats) {
 }
 
 /* 重複判定用のキー：日付+金額+内容（内容は全半角・空白・大文字小文字の揺れを吸収） */
-export function normKey(date, amount, desc) {
+function normKey(date, amount, desc) {
   const d = String(desc ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
   return `${date}|${Number(amount)}|${d}`
-}
-
-/* 日付文字列 'YYYY-MM-DD' 同士の差（日数・絶対値） */
-function dayDiff(a, b) {
-  return Math.abs(new Date(a + 'T00:00:00') - new Date(b + 'T00:00:00')) / 86400000
 }
 
 /* テキスト → 取り込み候補（旧 prepareImportFromText + rebuildImportItems）

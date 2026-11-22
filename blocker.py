@@ -7,10 +7,9 @@ SQLite（backend/data/focus_cafe.db）を読み取り専用で2秒ごとに読�
 設定変更はワーカー再起動なしで反映される。解放の判定は backend/app/policy.py（本体と共通）。
 DB が読めないときは前回読めた内容で続け、一度も読めていなければ止める側（安全側）に倒す。
 
-- 起動: python blocker.py（通常は start_all.bat が自動で起動する）
-- 停止: Ctrl + C（またはウィンドウを閉じる）
+- 起動: start_all.bat・見守りタスクが自動で起こす（手で動かすなら python blocker.py）
+- 停止: stop_all.bat（制限中は AI 審査つきの申請が必要）。窓は無い（pythonw で動く）
 """
-import sys
 import time
 from pathlib import Path
 
@@ -18,37 +17,19 @@ import psutil
 
 import appctl
 
-sys.path.insert(0, str(appctl.BACKEND_DIR))
-from app import policy  # noqa: E402  本体と同じ解放判定（標準ライブラリだけのモジュール）
+policy = appctl.import_policy()   # 本体と同じ解放判定と自動検知の一覧（backend/app/policy.py。標準ライブラリだけ）
 
 DB_FILE = appctl.DB_FILE
 SETTING_KEYS = ("block_enabled", "block_off_date", "block_process_list", "emergency_unlock_day", "gate_today")
 CHECK_INTERVAL_SEC = 2  # 監視間隔
+LOG_NAME = "blocked.log"   # 止めた記録（制限タブで見られる：gate_api.blocked_log）
 
-# ---- 自動検知（設定に書かなくても止める） ----
-# 1) ゲームのランチャー・ストア本体（これが動いているとゲームも起動できる）
-BUILTIN_BLOCK = {
-    "steam.exe", "steamwebhelper.exe", "steamservice.exe",
-    "epicgameslauncher.exe", "epicwebhelper.exe",
-    "battle.net.exe", "battle.net launcher.exe",
-    "riotclientservices.exe", "riotclientux.exe", "leagueclient.exe", "valorant.exe", "valorant-win64-shipping.exe",
-    "origin.exe", "eadesktop.exe", "ealauncher.exe", "upc.exe", "ubisoftconnect.exe", "ubisoftgamelauncher.exe",
-    "galaxyclient.exe", "goggalaxy.exe", "rockstarlauncher.exe",
-    "genshinimpact.exe", "starrail.exe", "zenlesszonezero.exe", "hoyoplay.exe",
-    "shadowversewb.exe", "shadowverse.exe",
-}
-# 2) 実行ファイルの場所でゲームと判定する（Steam でインストールしたものは全部ここに入る）
-GAME_PATH_PARTS = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\",
-                   "\\battle.net\\", "\\ubisoft game launcher\\games\\", "\\gog galaxy\\games\\",
-                   "\\hoyoplay\\", "\\genshin impact\\", "\\cygames\\")
-# 3) 実行ファイルと同じフォルダに Steam / Unity / Unreal の部品があればゲーム
-GAME_SIBLING_FILES = ("steam_api.dll", "steam_api64.dll", "steamclient.dll", "steamclient64.dll",
-                      "unityplayer.dll", "gameassembly.dll")
-GAME_SUFFIX_HINTS = ("-win64-shipping.exe", "-win32-shipping.exe", "-wingdk-shipping.exe")  # Unreal Engine 製
-# 4) 作業に必要なので絶対に止めない
-NEVER_BLOCK = {"discord.exe", "code.exe", "chrome.exe", "msedge.exe", "firefox.exe", "explorer.exe",
-               "python.exe", "pythonw.exe", "node.exe", "cmd.exe", "powershell.exe", "windowsterminal.exe",
-               "slack.exe", "zoom.exe", "teams.exe", "ms-teams.exe", "obs64.exe", "spotify.exe"}
+# ---- 自動検知（設定に書かなくても止める。一覧は policy.py に1つだけ） ----
+BUILTIN_BLOCK = policy.GAME_LAUNCHERS
+GAME_PATH_PARTS = policy.GAME_PATH_PARTS
+GAME_SIBLING_FILES = policy.GAME_SIBLING_FILES
+GAME_SUFFIX_HINTS = policy.GAME_SUFFIX_HINTS
+NEVER_BLOCK = policy.NEVER_BLOCK
 
 
 def looks_like_game(name_lower: str, exe_path: str) -> bool:
@@ -74,55 +55,94 @@ def game_by_location(exe_path: str) -> bool:
             if (folder / f).exists():
                 return True
     except (OSError, ValueError):
-        pass
+        return False   # 場所を調べられない＝場所では判定しない（名前による判定は別に行う）
     return False
 
 
+_logged_pids: dict[int, float] = {}   # 止めたことを記録したプロセス（同じプロセスを何度も記録しない）
+LOGGED_KEEP_SEC = 3600
 
 
-LOG_FILE = Path(__file__).resolve().parent / "logs" / "blocked.log"
+def log_kill(pid: int, name: str, path: str, now: float | None = None) -> bool:
+    """止めた記録を1回だけ書く（制限タブで見られる）。書いたら True。
+    止めるのに失敗して次の見回りでまた止めたときも、同じプロセスなら記録は増やさない"""
+    now = time.time() if now is None else now
+    for p, t in list(_logged_pids.items()):
+        if now - t > LOGGED_KEEP_SEC:
+            del _logged_pids[p]   # 番号は使い回されるので、古いものは忘れる
+    if pid in _logged_pids:
+        return False
+    _logged_pids[pid] = now
+    appctl.log(LOG_NAME, f"game {name} {path}")
+    return True
 
 
-def log_kill(name, path):
-    """ブロックで終了させた記録（制限タブで見られる）"""
-    from datetime import datetime
+def is_target(name: str, exe: str, blocked_names_lower) -> bool:
+    """止める対象のプロセスか（設定の一覧＋自動検知）。お知らせ（lock_notice.py）も同じ判定を使う"""
+    nl = name.lower()
+    # NEVER_BLOCK は名前だけの判定なので、ゲームの場所にある exe には効かせない
+    # （ゲームの exe を code.exe などに改名して検知を逃れる抜け道を防ぐ。2026-11-06）
+    if nl in NEVER_BLOCK and not game_by_location(exe):
+        return False
+    return nl in blocked_names_lower or looks_like_game(nl, exe)
+
+
+def block_names(settings: dict) -> set:
+    """設定 block_process_list を小文字の集合に（壊れていれば空＝自動検知分だけ）"""
+    names = settings.get("block_process_list") or []
+    if not isinstance(names, list):
+        names = []
+    return {str(n).strip().lower() for n in names if str(n).strip()}
+
+
+def stop_process(proc, wait_sec: float = 3) -> bool:
+    """止める（wait_sec 秒待って残れば強制終了）。終わったのを確かめられたら True、強制終了のあとも残っていれば False。
+    権限が無いときなどは psutil の例外のまま呼び出し側へ"""
+    proc.terminate()
     try:
-        LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] game {name} {path}\n")
-    except OSError:
+        proc.wait(timeout=wait_sec)
+        return True
+    except psutil.TimeoutExpired:
         pass
+    proc.kill()
+    try:
+        proc.wait(timeout=wait_sec)
+        return True
+    except psutil.TimeoutExpired:
+        return False
 
 
 def kill_blocked(blocked_names_lower):
-    """ブロック対象プロセスを終了させる。設定の一覧＋自動検知。名前は大文字小文字を無視。"""
+    """ブロック対象プロセスを終了させる。設定の一覧＋自動検知。名前は大文字小文字を無視。
+    記録は止められたあとに、同じプロセスにつき1回だけ書く"""
     for proc in psutil.process_iter(["pid", "name", "exe"]):
         try:
             name = proc.info.get("name")
             if not name:
                 continue
-            nl = name.lower()
             exe = proc.info.get("exe") or ""
-            # NEVER_BLOCK は名前だけの判定なので、ゲームの場所にある exe には効かせない
-            # （ゲームの exe を code.exe などに改名して検知を逃れる抜け道を防ぐ。2026-11-06）
-            if nl in NEVER_BLOCK and not game_by_location(exe):
+            if not is_target(name, exe, blocked_names_lower):
                 continue
-            if nl in blocked_names_lower or looks_like_game(nl, exe):
-                log_kill(name, exe)
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except psutil.TimeoutExpired:
-                    proc.kill()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-        except Exception:
-            # 想定外でもループは絶対に落とさない
+            if stop_process(proc):
+                log_kill(proc.pid, name, exe)
+            elif proc.pid not in _logged_pids:   # 強制終了しても残っている（次の確認でまた止める）。記録は1回だけ
+                appctl.log("workers.log", f"止められません（強制終了のあとも動いています）: {name} pid={proc.pid}")
+                _logged_pids[proc.pid] = time.time()
+        except psutil.NoSuchProcess:
+            continue   # 調べている間に終わった
+        except (psutil.AccessDenied, psutil.TimeoutExpired) as e:
+            # 管理者で起動されたゲームなどは止められない（見守りが SYSTEM なら止められる）。記録は1回だけ
+            if proc.pid not in _logged_pids:
+                appctl.log("workers.log", f"止められません: {proc.info.get('name')} pid={proc.pid} {type(e).__name__}")
+                _logged_pids[proc.pid] = time.time()
+        except Exception as e:
+            # 想定外でもループは絶対に落とさない（落ちると見守りが起こすまで制限が外れる）
+            appctl.log("workers.log", f"ゲームの確認で想定外のエラー: {type(e).__name__}: {e}")
             continue
 
 
 def main():
-    print("ゲームブロッカーを起動しました。停止は Ctrl + C。")
+    print("ゲームブロッカーを起動しました（止めるのは stop_all.bat。制限中は AI 審査つきの申請が必要）。")
     print(f"監視対象DB: {DB_FILE}")
     settings = {}   # 前回読めた設定（DB が一時的に読めないときに使う。最初は空＝制限する）
     while True:
@@ -131,13 +151,12 @@ def main():
             settings = fresh
         try:
             if policy.block_active(settings, "game") and not policy.worker_unlocked(settings, "game"):
-                names = settings.get("block_process_list") or []
-                if not isinstance(names, list):
-                    names = []   # 設定が壊れていても自動検知分は止め続ける
-                blocked = {str(n).strip().lower() for n in names if str(n).strip()}
-                kill_blocked(blocked)  # 一覧が空でも自動検知分は止める
-        except Exception:
-            # 想定外の設定値などでワーカーごと落ちると、見守りタスクが起こすまで制限が外れるため、ループは止めない
+                # 設定が壊れていても自動検知分は止め続ける（一覧が空でも自動検知分は止める）
+                kill_blocked(block_names(settings))
+        except Exception as e:
+            # 想定外の設定値などでワーカーごと落ちると、見守りタスクが起こすまで制限が外れるため、
+            # ループは止めず、判定できないときは制限する（自動検知分を止める）
+            appctl.log("workers.log", f"ゲーム制限の判定で想定外のエラー（制限を続けます）: {type(e).__name__}: {e}")
             kill_blocked(set())
         time.sleep(CHECK_INTERVAL_SEC)
 

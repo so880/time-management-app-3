@@ -1,0 +1,52 @@
+/* =====================================================================
+   スマホのホーム（ios/PhoneHome.jsx）。部品は soft-parts.css（.sft）、ここは並べ方だけ
+   - 画面いっぱいの箱（100dvh）。見出しは固定、本文だけがスクロールする（.fit-page）
+   - iPhone の画面の端（ノッチ・ホームバー）は env(safe-area-inset-*) で空ける（index.html の viewport-fit=cover）
+   - 色・文字・間隔は tokens.css の変数だけ
+   ===================================================================== */
+.phone-home {
+  height: 100dvh; min-height: 0;
+  display: flex; flex-direction: column;
+  background: var(--bg-grouped);
+  padding: calc(var(--sp-3) + env(safe-area-inset-top, 0px)) calc(var(--sp-4) + env(safe-area-inset-right, 0px))
+           0 calc(var(--sp-4) + env(safe-area-inset-left, 0px));
+  box-sizing: border-box; overflow: hidden;
+}
+.phone-home > .fit-page { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; max-width: 640px; width: 100%; margin: 0 auto; }
+.phone-home .fit-body { padding-bottom: calc(var(--sp-8) + env(safe-area-inset-bottom, 0px)); }
+.phone-home .sft-lt { margin-bottom: var(--sp-3); }
+.phone-home .sft-lt-title { font-size: var(--fs-large); }
+
+.ph-cap-ic { width: 14px; height: 14px; }
+.ph-quick { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); }
+body .sft .ph-quick button.sft-pill { height: 44px; border-radius: 22px; padding: 0 18px; font-size: var(--fs-body); }
+.ph-clock { font-variant-numeric: tabular-nums; font-size: var(--fs-title2); line-height: var(--lh-title2); color: var(--label); font-weight: 600; }
+body .sft button.ph-link { --b-bg: transparent; --b-bg-h: transparent; padding: 0; min-height: 0; font-weight: 400; font-size: var(--fs-footnote); }
+
+.ph-time {
+  display: inline-block; min-width: 44px; color: var(--label-2);
+  font-size: var(--fs-footnote); line-height: var(--lh-footnote); font-variant-numeric: tabular-nums;
+}
+.ph-sched.is-past { opacity: 0.55; }
+.ph-sched.is-now .ph-time { color: var(--tint); font-weight: 600; }
+.ph-empty .sft-row-title { color: var(--label-2); }
+
+.ph-foot { margin-top: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); }
+.ph-note { color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); margin: 0; }
+.ph-err { color: var(--c-red); margin-bottom: var(--sp-3); }
+
+/* スマホ・iPad から開いたときに、今までの画面の上に出す小さな案内（App.jsx の RemoteNote） */
+.remote-note {
+  /* 左下（タブバーの上）。見出しの操作に重ならないように */
+  position: fixed; z-index: 400;
+  left: calc(var(--sp-3) + env(safe-area-inset-left, 0px));
+  bottom: calc(var(--fc-tabbar-h, 64px) + var(--sp-3) + env(safe-area-inset-bottom, 0px));
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 8px 6px 4px 12px; border-radius: var(--r-group); max-width: 240px;
+  background: var(--bar-bg); color: var(--label-2); box-shadow: var(--shadow-float);
+  font-family: var(--font); font-size: var(--fs-footnote); line-height: var(--lh-footnote);
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .phone-home * { transition: none !important; animation: none !important; }
+}

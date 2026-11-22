@@ -232,6 +232,9 @@ function Sf6Trainer() {
       srcDoc={SF6_HTML}
       style={{ width: '100%', height: '650px', border: 'none' }}
       allow="gamepad"
+      // 中のスクリプトはアプリの画面・本体の API に触れない（allow-same-origin を付けない＝別の生まれの扱い）。
+      // キーボードとゲームパッドの入力・画面の更新は sandbox の中でも動く（ヘッドレスの Chrome で確認）
+      sandbox="allow-scripts allow-presentation"
     />
   )
 }

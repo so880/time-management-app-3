@@ -4,38 +4,32 @@ gcal_sync・jobs_api は関数の中で読み込む（gcal_sync が life_api を
 """
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models
+from . import clock, jobs_api, models, notion_sync, schemas
 from .database import get_db
-from .life_days import HABIT_CAT, day_info
+from .life_days import day_info, day_infos
 from .life_events import event_dict, list_entries, list_events
 from .life_habits import habit_blocks_for
 from .life_pc import pc_sessions_for_date
-from .life_schedule import schedule_dict
+from .life_schedule import blocks_between, blocks_for
+from .services import google_events
 
 router = APIRouter()
 
 
 # ---------- 月カレンダー ----------
 @router.get("/api/life/calendar")
-def calendar_month(month: str, db: Session = Depends(get_db)):
-    """月カレンダー用：各日の 祝日/振替・単発予定・課題期限・授業コマ数 をまとめて返す"""
-    try:
-        first = datetime.strptime(month + "-01", "%Y-%m-%d").date()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="month は YYYY-MM 形式で指定してください")
-    if first.month == 12:
-        next_first = first.replace(year=first.year + 1, month=1)
-    else:
-        next_first = first.replace(month=first.month + 1)
-    n_days = (next_first - first).days
+def calendar_month(month: schemas.MonthStr, db: Session = Depends(get_db)):
+    """月カレンダー用：各日の 祝日/振替・単発予定・課題期限・授業コマ数 をまとめて返す（月の分をまとめて読む）"""
+    first, last_day = clock.month_range(month)
+    n_days = (last_day - first).days + 1
 
-    # 月内の単発予定・課題・休講をまとめて取得
+    # 月内の単発予定・課題・休講・振替をまとめて取得
     m_start = first.isoformat()
-    m_end = (next_first - timedelta(days=1)).isoformat()
+    m_end = last_day.isoformat()
     events_by_day: dict[str, list] = {}
     for ev in db.execute(
         select(models.LifeEvent)
@@ -53,50 +47,29 @@ def calendar_month(month: str, db: Session = Depends(get_db)):
             {"id": a.id, "title": a.title, "progress": a.progress,
              "done": a.progress >= 100, "recurring": a.recurring_id is not None,
              "category": a.category or "その他"})
-    cancelled_by_day: dict[str, set] = {}
-    for c in db.execute(
-        select(models.ScheduleCancellation)
-        .where(models.ScheduleCancellation.date >= m_start,
-               models.ScheduleCancellation.date <= m_end)
-    ).scalars().all():
-        cancelled_by_day.setdefault(c.date, set()).add(c.block_id)
-
-    # 曜日別の授業（大学カテゴリ）ブロック
-    uni_by_wd: dict[int, list] = {}
-    for b in db.execute(
-        select(models.ScheduleBlock)
-        .where(models.ScheduleBlock.enabled == True,  # noqa: E712
-               models.ScheduleBlock.category == "大学")
-    ).scalars().all():
-        uni_by_wd.setdefault(b.weekday, []).append(b)
+    infos = day_infos(db, m_start, m_end)
+    classes_by_day = blocks_between(db, m_start, m_end, "大学", infos)
 
     # 就活の日程（期間ものは各日に展開する）
-    from . import jobs_api
     jobs_by_day: dict[str, list] = {}
     for je in jobs_api.events_between(db, m_start, m_end):
         j_start = je["date"]
         j_end = je["endDate"] or je["date"]
         if j_end < j_start:
             j_start, j_end = j_end, j_start
-        cur = max(j_start, m_start)
-        last = min(j_end, m_end)
-        dd = datetime.strptime(cur, "%Y-%m-%d").date()
-        end_d = datetime.strptime(last, "%Y-%m-%d").date()
-        while dd <= end_d:
-            jobs_by_day.setdefault(dd.isoformat(), []).append(je)
-            dd += timedelta(days=1)
+        for d in clock.iter_days(max(j_start, m_start), min(j_end, m_end)):
+            jobs_by_day.setdefault(d, []).append(je)
 
     # Googleメインカレンダーの予定（読み取り専用。5分ごとに取り込んだもの）
-    from . import gcal_sync
-    google_by_day = gcal_sync.google_events_between(db, m_start, m_end)
+    google_by_day = google_events.google_events_between(db, m_start, m_end)
+    # Notion の予定・作業予定（表示だけ。Google と同じ名前で時間が重なるものは出さない）
+    notion_by_day = notion_sync.notion_events_between(db, m_start, m_end, google_by_day)
 
     days = []
     for i in range(n_days):
         d = (first + timedelta(days=i)).isoformat()
-        info = day_info(db, d)
-        cancelled = cancelled_by_day.get(d, set())
-        classes = [b for b in uni_by_wd.get(info["effective_weekday"], [])
-                   if b.id not in cancelled]
+        info = infos[d]
+        classes = [b for b in classes_by_day[d] if not b["cancelled"]]
         days.append({
             "date": d,
             **info,
@@ -104,39 +77,22 @@ def calendar_month(month: str, db: Session = Depends(get_db)):
             "assignments": asg_by_day.get(d, []),
             "jobs": jobs_by_day.get(d, []),
             "google": google_by_day.get(d, []),
+            "notion": notion_by_day.get(d, []),
             "class_count": len(classes),
-            "class_titles": [b.title for b in classes][:4],
+            "class_titles": [b["title"] for b in classes][:4],
         })
     return {"month": month, "days": days}
 
 
 # ---------- 1日分まとめ ----------
 @router.get("/api/life/day")
-def get_day(date: str, db: Session = Depends(get_db)):
+def get_day(date: schemas.DateStr, db: Session = Depends(get_db)):
     """タイムライン用：その日の予定・実績・勉強記録・PC使用をまとめて返す。
 
-    時間割は 実効曜日（祝日・振替を反映）で選ぶ。
+    時間割は 実効曜日（祝日・振替を反映）で選ぶ（休講は cancelled=True で残す）。
     """
     info = day_info(db, date)
-    weekday = info["effective_weekday"]  # 祝日・振替を反映した曜日
-
-    cancelled_ids = {
-        r.block_id for r in db.execute(
-            select(models.ScheduleCancellation)
-            .where(models.ScheduleCancellation.date == date)
-        ).scalars().all()
-    }
-    schedule = []
-    for r in db.execute(
-        select(models.ScheduleBlock)
-        .where(models.ScheduleBlock.weekday == weekday,
-               models.ScheduleBlock.enabled == True,  # noqa: E712
-               models.ScheduleBlock.category != HABIT_CAT)  # 習慣は todo_items から
-        .order_by(models.ScheduleBlock.start)
-    ).scalars().all():
-        d = schedule_dict(r)
-        d["cancelled"] = r.id in cancelled_ids  # 休講フラグ
-        schedule.append(d)
+    schedule = blocks_for(db, date)
     schedule.extend(habit_blocks_for(db, date))  # 習慣（id は負の値）
     schedule.sort(key=lambda x: x["start"])
     events = list_events(date, db)
@@ -164,13 +120,15 @@ def get_day(date: str, db: Session = Depends(get_db)):
             "minutes": r.minutes,
         })
 
-    from . import gcal_sync
+    google = google_events.google_events_for(db, date)
     return {
         "date": date,
         **info,  # weekday / effective_weekday / is_holiday / holiday_name / override
         "schedule": schedule,
         "events": events,
-        "google": gcal_sync.google_events_for(db, date),  # Googleメインカレンダー（表示専用）
+        "google": google,  # Googleメインカレンダー（表示専用）
+        # Notion の予定・作業予定（表示と空き時間の計算だけ。Google と重なるものは除く）
+        "notion": notion_sync.notion_events_for(db, date, google),
         "entries": entries,
         "study": study,
         "pc": pc_sessions_for_date(db, date),

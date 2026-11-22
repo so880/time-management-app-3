@@ -1,0 +1,162 @@
+/* =====================================================================
+   マネーのタブ（ios/soft/MoneySoft.jsx）。共通部品は soft-parts.css
+   ===================================================================== */
+/* ---------------- マネー ---------------- */
+.msf .sft-lt { margin-bottom: var(--sp-3); }
+.msf-allow { display: flex; gap: var(--sp-2); }
+.msf-allow input { flex: 1 1 auto; }
+
+/* 月ごとの使用率：やわらかい縦の棒（100% の位置に細い線） */
+.msf-usage { display: flex; gap: 10px; overflow-x: auto; padding: 4px 2px 8px; scrollbar-width: thin; scrollbar-color: var(--fill) transparent; }
+.msf-ub { flex: 0 0 52px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.msf-ub-pct { font-size: var(--fs-footnote); font-weight: 600; color: var(--label-2); }
+.msf-ub.now .msf-ub-pct { color: var(--label); }
+.msf-ub-track { position: relative; width: 28px; height: 120px; border-radius: 14px; background: var(--fill-2); overflow: hidden; }
+.msf-ub-fill { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--h) * 100%); border-radius: 14px; background: var(--k); transform-origin: bottom; animation: msfGrow 0.8s var(--spring) both; animation-delay: calc(var(--i, 0) * 30ms); }
+@keyframes msfGrow { from { transform: scaleY(0); } }
+.msf-ub-100 { position: absolute; left: 0; right: 0; bottom: calc(100% / 1.5); border-top: 1.5px solid color-mix(in srgb, var(--label) 50%, transparent); }
+.msf-ub.green { --k: var(--c-green); }
+.msf-ub.orange { --k: var(--c-orange); }
+.msf-ub.red { --k: var(--c-red); }
+.msf-ub:not(.now) .msf-ub-fill { opacity: 0.55; }
+.msf-ub-l { font-size: var(--fs-caption); line-height: 14px; color: var(--label-2); white-space: pre; text-align: center; min-height: 28px; }
+.msf-ub.now .msf-ub-l { color: var(--label); font-weight: 600; }
+.msf-usage.compact .msf-ub { flex-basis: 40px; }
+.msf-usage.compact .msf-ub-track { width: 22px; height: 88px; }
+
+/* 見直し */
+.msf-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--tint); }
+.msf-dot.orange { background: var(--c-orange); }
+.msf-dot.green { background: var(--c-green); }
+.sft .msf-ai-out { margin-top: var(--sp-3); white-space: pre-wrap; background: var(--row-bg); border-radius: var(--r-group); padding: 16px 20px; font-size: var(--fs-subhead); line-height: 1.6; }
+
+/* 集計と傾向 */
+.msf-trend-top { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3) var(--sp-5); margin: 0 0 var(--sp-3); }
+.sft .msf-trend-total { display: flex; align-items: baseline; gap: var(--sp-2); color: var(--label-2); font-size: var(--fs-subhead); }
+.msf-trend-total strong { color: var(--label); font-size: var(--fs-title2); }
+.msf-chart { max-width: 760px; }
+.sft .m-chart { width: 100%; height: auto; }
+.sft .m-chart line { stroke: var(--fill-2); }
+.sft .m-chart text { fill: var(--label-2); }
+.sft .m-chart polyline { stroke: var(--tint); stroke-width: 2.5; stroke-linejoin: round; }
+.sft .m-chart circle { fill: var(--tint); }
+.msf-bd { display: flex; flex-direction: column; gap: 8px; margin-top: var(--sp-4); max-width: 760px; }
+.msf-bd-row { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); font-size: var(--fs-subhead); }
+.msf-bd-l { color: var(--label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msf-bd-track { height: 10px; border-radius: 5px; background: var(--fill-2); overflow: hidden; }
+.msf-bd-track span { display: block; height: 100%; border-radius: 5px; background: var(--tint); animation: msfGrowX 0.8s var(--spring) both; transform-origin: left; }
+@keyframes msfGrowX { from { transform: scaleX(0); } }
+.msf-bd-v { color: var(--label); white-space: nowrap; }
+.msf-bd-v span { color: var(--label-2); margin-left: 6px; font-size: var(--fs-footnote); }
+
+/* 記録（開閉できる行） */
+.msf-list-top { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin: 0 0 var(--sp-4); }
+.msf-item { position: relative; }
+.msf-item + .msf-item::before { content: ''; position: absolute; top: 0; left: 16px; right: 0; border-top: 0.5px solid var(--separator); z-index: 1; }
+.msf-item .sft-row { min-height: 56px; }
+.msf-item .sft-row-right { gap: 8px; }
+.msf-amt { color: var(--label); font-size: var(--fs-body); font-weight: 600; min-width: 72px; text-align: right; }
+.msf-chev { width: 14px; height: 14px; color: var(--label-3); transition: transform 0.45s var(--spring); }
+.msf-item.open .msf-chev { transform: rotate(180deg); }
+.msf-item-body { padding: 4px 16px 16px; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-3); animation: sftRise 0.4s var(--spring-smooth) both; }
+.msf-edit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); width: 100%; }
+.msf-edit label { display: flex; align-items: center; gap: var(--sp-2); color: var(--label-2); font-size: var(--fs-subhead); flex: 1 1 220px; min-width: 0; }
+.msf-edit label input, .msf-edit label select { flex: 1 1 auto; }
+.msf-edit-stars { display: inline-flex; align-items: center; gap: var(--sp-2); color: var(--label-2); font-size: var(--fs-subhead); }
+.sft .msf-advice { color: var(--label-2); font-size: var(--fs-subhead); line-height: 1.6; }
+.msf-pages { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: calc(-1 * var(--sp-3)) 0 var(--sp-5); }
+.sft .m-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 11px; background: var(--fill-2); color: var(--label-2); font-size: var(--fs-caption); font-weight: 600; border: none; white-space: nowrap; }
+.sft .m-badge.v-high, .sft .m-badge.rec-hold { background: var(--c-orange-soft); color: var(--c-orange); }
+.sft .m-badge.v-fair, .sft .m-badge.v-low, .sft .m-badge.rec-buy { background: var(--c-green-soft); color: var(--c-green); }
+.sft .m-startext { color: var(--c-orange); font-size: var(--fs-footnote); letter-spacing: 1px; }
+.sft .ai-tag { color: var(--tint); font-size: var(--fs-footnote); }
+body .sft .m-stars button.m-star { --b-bg: transparent; --b-bg-h: var(--fill-2); --b-fg: var(--label-3); width: 30px; height: 30px; min-height: 0; padding: 0; font-size: 18px; }
+body .sft .m-stars button.m-star.on { --b-fg: var(--c-orange); }
+
+/* 旧部品（記録の追加・取り込みなど）をシートや面の中に置くとき：見出しはシートの見出しと重なるので隠す */
+.sft .msf-tool > .msf-panel { background: transparent; padding: 0; margin: 0 0 12px; }
+
+/* b：残りが主役 */
+.msf-fill { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 0; }
+.msf-cols { display: flex; flex-direction: column; gap: var(--sp-8); }
+.msf-fill .msf-cols { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(380px, 1fr); gap: 40px; }
+.msf-fill .msf-main, .msf-fill .msf-rest { min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 0 4px var(--sp-6) 0; scrollbar-width: thin; scrollbar-color: var(--fill) transparent; }
+@media (max-width: 999px) {
+  .msf .sft-lt-acts { margin-left: auto; }
+  .msf-bd-row { grid-template-columns: 84px minmax(0, 1fr) auto; }
+  .msf-item .sft-row-right .m-badge, .msf-item .sft-row-right .m-startext { display: none; }
+}
+
+/* マネー b（手直し）：スクロールなしで収める */
+.msf-b .sft-sec { margin-bottom: var(--sp-5); }
+.msf-b .sft-sec-title { margin-bottom: var(--sp-2); font-size: var(--fs-headline); line-height: var(--lh-headline); }
+.msf-fill .msf-main, .msf-fill .msf-rest { overflow: visible; }
+.msf-b .msf-fill { overflow: hidden; }
+
+/* 使用率：フラスコ形。超えた月だけ落ち着いた警告色、ほかは静かに */
+.msf-usage.muted .msf-ub { flex-basis: 44px; }
+.msf-usage.muted .msf-ub-track { height: 104px; }
+.msf-usage.muted .msf-ub.ok { --k: color-mix(in srgb, var(--label) 30%, transparent); }
+.msf-usage.muted .msf-ub.over { --k: color-mix(in srgb, var(--c-orange) 42%, var(--surface-2)); }
+.msf-usage.muted .msf-ub.now.ok { --k: var(--tint); }
+.msf-usage.muted .msf-ub.now.over { --k: var(--c-orange); }
+.msf-usage.muted .msf-ub:not(.now) .msf-ub-fill { opacity: 1; }
+.msf-usage.muted .msf-ub.over .msf-ub-pct { color: color-mix(in srgb, var(--c-orange) 75%, var(--label-2)); }
+
+/* ドーナツ */
+.msf-donut { display: flex; align-items: center; gap: 28px; }
+.msf-donut-svg { width: 168px; height: 168px; flex: 0 0 auto; }
+.msf-donut-seg { animation: msfDonut 0.9s var(--spring-smooth) both; animation-delay: calc(var(--i, 0) * 50ms); }
+@keyframes msfDonut { from { stroke-dasharray: 0 999; } }
+.msf-donut-l { fill: var(--label-2); font-size: 13px; }
+.msf-donut-v { fill: var(--label); font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.msf-donut-legend { max-width: 360px; list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.msf-donut-legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) 48px auto; align-items: center; gap: 10px; font-size: var(--fs-subhead); }
+.msf-donut-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.msf-dl-c { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msf-dl-p { color: var(--label-2); text-align: right; }
+.msf-dl-v { text-align: right; }
+body .sft button.msf-ai-link { display: inline-flex; align-items: center; gap: 4px; height: 28px; min-height: 0; padding: 0 10px; --b-bg: transparent; --b-bg-h: var(--fill-2); --b-fg: var(--tint); font-size: var(--fs-footnote); font-weight: 500; }
+.msf-b .sft-row { min-height: 44px; }
+.sft .msf-ai-note { margin: var(--sp-2) var(--sp-4) 0; font-size: var(--fs-footnote); }
+@media (max-width: 600px) {
+  .msf-donut { flex-direction: column; align-items: stretch; }
+  .msf-donut-svg { align-self: center; }
+  .msf .sft-lt-acts { flex-wrap: wrap; justify-content: flex-end; }
+}
+
+/* マネー b（手直し 2）：今月の予算のドーナツが主役 */
+.msf-budget { display: flex; align-items: center; gap: 40px; padding: 20px 32px; border-radius: var(--r-hero); corner-shape: squircle; background: var(--hero-bg); box-shadow: 0 24px 48px -24px rgba(0, 0, 0, 0.5); min-height: 100%; }
+.msf-budget-svg { width: 340px; height: 340px; flex: 0 0 auto; }
+.msf-bd-k { fill: var(--label-2); font-size: 15px; }
+.msf-bd-big { fill: var(--label); font-size: 38px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.5px; }
+.msf-bd-big.over { fill: var(--c-orange); }
+.msf-bd-s { fill: var(--label-2); font-size: 14px; font-variant-numeric: tabular-nums; }
+.msf-budget-side { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.msf-budget-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.msf-budget-legend li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto 52px; align-items: center; gap: 12px; }
+.msf-budget-legend i { width: 14px; height: 14px; border-radius: 4px; }
+.msf-budget-legend i.msf-bl-over { background: var(--c-orange); }
+.msf-bl-l { display: flex; flex-direction: column; font-size: var(--fs-headline); line-height: var(--lh-headline); font-weight: 600; min-width: 0; }
+.msf-bl-l em { font-style: normal; font-weight: 400; color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); }
+.msf-bl-v { font-size: var(--fs-title2); font-weight: 700; text-align: right; }
+.msf-bl-p { color: var(--label-2); text-align: right; font-size: var(--fs-subhead); }
+body .sft button.msf-allow-btn2 { align-self: flex-start; margin-left: -10px; }
+.msf-b .msf-main { display: flex; flex-direction: column; }
+.msf-donut.small .msf-donut-svg { width: 132px; height: 132px; }
+.msf-donut.small { gap: 20px; }
+.msf-donut.small .msf-donut-legend { max-width: 300px; }
+.msf-donut.small .msf-donut-legend li { font-size: var(--fs-footnote); }
+@media (max-width: 999px) {
+  .msf-budget { flex-direction: column; align-items: stretch; padding: 20px; gap: 16px; }
+  .msf-budget-svg { width: 260px; height: 260px; align-self: center; }
+  .msf-bl-v { font-size: var(--fs-headline); }
+}
+
+/* カテゴリの編集：名前（押すと改名）と ×（外す）。押せる部品はボタンにし、見た目は文字のまま */
+.life-chip.m-cat-chip { border-color: #8E8E93; }
+body button.m-chip-btn, body .sft button.m-chip-btn, body .sft button.m-chip-btn:hover, body .sft button.m-chip-btn:active {
+  all: unset; cursor: pointer;
+}
+body .sft button.m-chip-btn.m-chip-x, body button.m-chip-btn.m-chip-x { color: var(--ng-text); }
+body .sft button.m-chip-btn:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; border-radius: 4px; }

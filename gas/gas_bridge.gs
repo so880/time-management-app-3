@@ -15,7 +15,7 @@
 
 // ★ここを自分だけの合言葉に変える（アプリ側の設定と同じ文字列にする）
 const TOKEN = 'CHANGE_ME';
-const SCRIPT_VERSION = '2026-11-07a';  // 貼り直し・再デプロイが反映されたかの確認用（エラー文に出る）
+const SCRIPT_VERSION = '2026-11-09a';  // 貼り直し・再デプロイが反映されたかの確認用（エラー文に出る）
 const CAL_NAME = 'FocusCafe';
 const FOLDER_NAME = 'FocusCafeSync';
 const FILE_NAME = 'phone_inbox.json';
@@ -33,14 +33,27 @@ function doPost(e) {
 /** ショートカットからの POST と、スマホ用ページ（doGet）の両方がここを通る */
 const MAX_FAILS_PER_HOUR = 20;  // 合言葉の総当たり対策：1時間に失敗がこれを超えたら以降は全部拒否
 
+/* 締め出しについて（2026-11-08 見直し）：
+ * 合言葉の違う要求が続くと、正しい合言葉も1時間受け付けない（総当たりで1時間に試せる回数を20回に抑えるため）。
+ * 正しい合言葉だけ通すようにすると、締め出しの間も試し放題になり総当たりに弱くなるので、この形は変えない。
+ * ただし、合言葉が空・入っていない要求（URL を知った機械的な巡回など）は「試した」に数えない
+ * （空の合言葉は決して正しくないので、数えなくても総当たりへの強さは同じ。持ち主が巻き添えで締め出されにくくなる）。
+ * また、TOKEN を 'CHANGE_ME' のまま公開すると誰でも使えるので、そのときは全部断る。 */
 function handle(body) {
   body = body || {};
+  if (!TOKEN || TOKEN === 'CHANGE_ME') {
+    return { ok: false, error: 'token is not set in the script (script ' + SCRIPT_VERSION + ')' };
+  }
+  const given = typeof body.token === 'string' ? body.token : '';
+  if (!given) {
+    return { ok: false, error: 'bad token (script ' + SCRIPT_VERSION + ')' };
+  }
   const cache = CacheService.getScriptCache();
   const fails = Number(cache.get('token_fails') || 0);
   if (fails >= MAX_FAILS_PER_HOUR) {
     return { ok: false, error: 'too many failed attempts. try again later (script ' + SCRIPT_VERSION + ')' };
   }
-  if (body.token !== TOKEN) {
+  if (given !== TOKEN) {
     cache.put('token_fails', String(fails + 1), 3600);
     // 合言葉が違う。どのバージョンが動いているかだけ返す（合言葉の長さやヒントは返さない）
     return { ok: false, error: 'bad token (script ' + SCRIPT_VERSION + ')' };
@@ -59,12 +72,12 @@ function handle(body) {
 
 /* ===== スマホ用ページ（ショートカットを作らなくても使える） =====
  * ウェブアプリの URL を iPhone の Safari で開くだけ。合言葉を1回入れると端末に記憶される。
- * できること：タイマーのスタート/ストップ（選択肢は PC の小窓と同じ）、習慣の完了/5分着手、支出・予定の追加。
+ * できること：タイマーのスタート/ストップ（選択肢は PC の小窓と同じ）、習慣の状態を見る（完了／着手）と「やった」のメモ、
+ * 支出・予定の追加。習慣の完了は PC のタイマーの今日の合計が規定時間に達したときだけ（ここで押しても完了にならない）。
  * Safari の共有 →「ホーム画面に追加」でアプリのように使える。 */
 function doGet(e) {
   // セキュリティ：URL に合言葉を付ける方式（?token=）は廃止（ブラウザ履歴に残るため）。初回に画面で入力する
-  const html = PHONE_PAGE.replace('__PRE_TOKEN__', '""');
-  return HtmlService.createHtmlOutput(html)
+  return HtmlService.createHtmlOutput(PHONE_PAGE)
     .setTitle('Focus & Cafe')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1');
 }
@@ -106,6 +119,7 @@ const PHONE_PAGE = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
   .chk{width:30px;height:30px;border-radius:50%;border:2px solid rgba(255,255,255,.3);display:flex;align-items:center;justify-content:center;flex:none;
     transition:background .3s,border-color .3s,transform .5s var(--sp);font-size:1rem}
   .hrow.on .chk{background:#34C759;border-color:#34C759;transform:scale(1.15)}
+  .hrow.half .chk{border-color:#FF9F0A;color:#FF9F0A}
   .hrow .name{flex:1;font-size:1.05rem;transition:opacity .3s}
   .hrow.on .name{opacity:.45;text-decoration:line-through}
   .hrow .tm{color:#9aa0a8;font-size:.85rem;font-variant-numeric:tabular-nums}
@@ -186,8 +200,8 @@ const PHONE_PAGE = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
   <button id="btnStop" class="big stop" onclick="stopTimer()" style="display:none"><span class="ic">■</span>ストップ<span class="sub" id="stopSub">記録して終了</span></button>
   <button class="big" onclick="openSheet('money')"><span class="ic">💸</span>支出<span class="sub">金額を記録</span></button>
   <button class="big" onclick="openSheet('event')"><span class="ic">📌</span>予定<span class="sub">カレンダーに追加</span></button>
-  <button class="mini" onclick="openSheet('plan')">📋 今日の予定・必須・課題を見る</button>
-  <div class="habits"><h2>今日の習慣</h2><div id="habits"><div class="caption">読み込み中…</div></div></div>
+  <button class="mini" onclick="openSheet('plan')">📋 今日の予定・必須・ルーレット項目を見る</button>
+  <div class="habits"><h2>今日の習慣</h2><div class="caption" style="margin-bottom:4px">完了は PC のタイマーの今日の合計で決まります。ここで押すと「やった」のメモだけ残ります</div><div id="habits"><div class="caption">読み込み中…</div></div></div>
   <div class="caption" style="text-align:center;margin-top:16px"><a href="#" onclick="try{localStorage.removeItem('fc_tok')}catch(e){};location.reload();return false;" style="color:#666">合言葉を入れ直す</a></div>
 </div>
 
@@ -195,10 +209,8 @@ const PHONE_PAGE = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
 <div class="sheet" id="sheet"><div class="grab"></div><div id="sheetBody"></div></div>
 
 <script>
-  var PRE = __PRE_TOKEN__;
   var TOK = '';
   try { TOK = localStorage.getItem('fc_tok') || ''; } catch (e) {}
-  if (PRE) { TOK = PRE; try { localStorage.setItem('fc_tok', TOK); } catch (e) {} }
   var choices = null, timer = null, tick = null, busyN = 0, fullN = 0, sheetKind = null;
   var fullHidden = false, lastTimerKey = '', loadedDate = '';
   function $(id){ return document.getElementById(id); }
@@ -290,30 +302,35 @@ const PHONE_PAGE = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
   }
   /* ---- 習慣チェック ---- */
   function renderHabits(){
-    var hs = (choices && choices.habits) || [];
+    // 表示は全部の習慣（habits_all）。habits は「何をやる？」の選択肢で、記録だけの習慣だけ（習慣は PC の前で始める決まり）
+    var hs = (choices && (choices.habits_all || choices.habits)) || [];
     if (!hs.length) { $('habits').innerHTML = '<div class="caption">今日の習慣はありません</div>'; return; }
     var h = '';
     hs.forEach(function(x){
-      h += '<div class="hrow' + (x.done ? ' on' : '') + '" data-t="' + esc(x.title) + '" onclick="toggleHabit(this)"><div class="chk">' + (x.done ? '✓' : '') + '</div><div class="name">' + esc(x.title) + '</div><div class="tm">' + esc(x.start) + '〜' + esc(x.end) + '</div></div>';
+      // 完了（✓）・着手（◐。完了ではない）・まだ。状態は PC が送ったもの（ここでは変えない）
+      var cls = x.done ? ' on' : x.started ? ' half' : '';
+      var mark = x.done ? '✓' : x.started ? '◐' : '';
+      var tm = (x.start ? esc(x.start) + '〜' + esc(x.end) : '自由枠') + (x.started ? '・着手' : '');
+      h += '<div class="hrow' + cls + '" data-t="' + esc(x.title) + '" onclick="toggleHabit(this)"><div class="chk">' + mark + '</div><div class="name">' + esc(x.title) + '</div><div class="tm">' + tm + '</div></div>';
     });
     $('habits').innerHTML = h;
   }
+  // 押すと「やった」のメモを PC に送るだけ（参考の記録）。習慣の完了は PC のタイマーの今日の合計で決まるので、印は変えない
   function toggleHabit(el){
     if (busyN > 0 || fullN > 0 || el.classList.contains('on')) return;
     var title = el.dataset.t;
-    el.classList.add('on'); el.querySelector('.chk').textContent = '✓';
     holdFull('送信しています');
-    call({action:'add', type:'habit_done', title:title, level:'full'}, function(r){
+    call({action:'add', type:'habit_done', title:title}, function(r){
       releaseFull();
-      if (r.ok) { msg('「' + title + '」を完了にしました（PC に30秒以内に反映）'); }
-      else { el.classList.remove('on'); el.querySelector('.chk').textContent = ''; msg(r.error); }
-    }, function(){ releaseFull(); el.classList.remove('on'); el.querySelector('.chk').textContent = ''; });
+      if (r.ok) { msg('「' + title + '」をやったとメモしました（完了は PC のタイマーの今日の合計で決まります）'); }
+      else { msg(r.error); }
+    }, function(){ releaseFull(); });
   }
   /* ---- シート ---- */
   function leftLabel(n){ if (n === null || n === undefined) return ''; if (n < 0) return '<span class="hot">期限切れ</span>'; if (n === 0) return '<span class="hot">今日</span>'; if (n === 1) return '<span class="hot">明日</span>'; return 'あと' + n + '日'; }
   function planHtml(){
     var c = choices || {};
-    var b = '<h3>📋 今日の予定・必須・課題</h3>';
+    var b = '<h3>📋 今日の予定・必須・ルーレット項目</h3>';
     var mustAll = c.must_all || (c.must || []).map(function(t){ return {title:t, done:false}; });
     b += '<div class="sec">🔴 今日の必須</div>';
     if (!mustAll.length) b += '<div class="caption">なし</div>';
@@ -328,7 +345,7 @@ const PHONE_PAGE = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
       b += '<div class="li' + (e.done ? ' done' : '') + '"><span class="w">' + day + ' ' + esc(tm) + '</span><span class="n">' + esc(e.title) + (e.google ? ' <span class="caption">G</span>' : '') + '</span></div>';
     });
     var due = c.due || [];
-    b += '<div class="sec">⏰ 期限のある課題</div>';
+    b += '<div class="sec">⏰ 期限のあるルーレット項目</div>';
     if (!due.length) b += '<div class="caption">なし</div>';
     due.forEach(function(a){ b += '<div class="li"><span class="w">' + leftLabel(a.left) + '</span><span class="n">' + esc(a.icon || '') + ' ' + esc(a.title) + ' <span class="caption">' + esc(a.progress) + '%</span></span></div>'; });
     b += '<div class="caption" style="margin-top:12px;text-align:center">PC 側の内容（' + esc(c.updated || '不明') + ' 時点）</div>';
@@ -342,7 +359,8 @@ const PHONE_PAGE = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
       var c = choices || {must:[],habits:[],roulette:[]};
       b += '<h3>▶ 何をやる？</h3>';
       var sec = function(label, arr, key){ if (!arr || !arr.length) return; b += '<div class="sec">' + label + '</div>'; arr.forEach(function(x){ var t = key ? x[key] : x; var extra = key ? '<span class="tm">' + esc(x.start) + '〜' + esc(x.end) + '</span>' : ''; b += '<button class="opt" onclick="startTimer(this.dataset.t)" data-t="' + esc(t) + '">' + esc(t) + extra + '</button>'; }); };
-      sec('🔴 今日の必須', c.must); sec('🔁 今日の習慣', (c.habits || []).filter(function(x){ return !x.done; }), 'title'); sec('🎲 ルーレット項目', c.roulette);
+      sec('🔴 今日の必須', c.must); sec('🔁 記録だけの習慣', (c.habits || []).filter(function(x){ return !x.done; }), 'title'); sec('🎲 ルーレット項目', c.roulette);
+      b += '<div class="caption">習慣のタイマーは PC の前で始めてください（スマホで習慣を計測しても記録されません）</div>';
       b += '<div class="sec">自由入力</div><input id="free" placeholder="例：レポートの下書き"><button class="go" onclick="startFree()">▶ 開始</button>';
     } else if (kind === 'plan') {
       b += planHtml();
@@ -454,7 +472,7 @@ function timerStop(body) {
   const minutes = Math.max(0, Math.round((Date.now() - t.started) / 60000));
   if (body && body.discard) return { ok: true, task: t.task, minutes: minutes, recorded: false };
   _appendInbox({
-    ts: Date.now() / 1000, task: t.task, minutes: minutes,
+    task: t.task, minutes: minutes,
     date: Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd'),
   });
   return { ok: true, task: t.task, minutes: minutes, recorded: true };
@@ -548,37 +566,60 @@ function getCal() {
   return CalendarApp.createCalendar(CAL_NAME);
 }
 
+/** このアプリが作った予定の印（説明欄の最後の行 fcid:キー）からキーを読む。印が無ければ '' */
+function _fcidKey(ev) {
+  const desc = ev.getDescription() || '';
+  const i = desc.lastIndexOf('fcid:');
+  return i >= 0 ? desc.substring(i + 5).trim() : '';
+}
+
+function _createEvent(cal, ev) {
+  const desc = (ev.desc || '') + '\nfcid:' + ev.key;
+  if (ev.allday) {
+    if (ev.end && ev.end !== ev.start) {
+      // 期間もの（例：5日間のインターン）。終了日は翌日0時（排他的）で渡す
+      const endEx = new Date(ev.end + 'T00:00:00+09:00');
+      endEx.setDate(endEx.getDate() + 1);
+      return cal.createAllDayEvent(ev.title, new Date(ev.start + 'T00:00:00+09:00'), endEx, { description: desc });
+    }
+    return cal.createAllDayEvent(ev.title, new Date(ev.start + 'T00:00:00+09:00'), { description: desc });
+  }
+  return cal.createEvent(ev.title, new Date(ev.start + '+09:00'), new Date(ev.end + '+09:00'), { description: desc });
+}
+
+/** 範囲内の「このアプリが作った予定」を送られた内容に入れ替える（2026-11-08 見直し）：
+ *  1. ロックを取る（2つの同期が同時に動いて二重に作らない）
+ *  2. 新しい予定を先に全部作る
+ *  3. 古い予定を消す。ただし、新しく作れなかったキーの古い予定は残す（途中で失敗してもカレンダーを空にしない）
+ *  戻り値：created（作れた件数）・failed（作れなかった件数）・deleted（消した古い予定の件数） */
 function syncEvents(body) {
-  const cal = getCal();
-  const start = new Date(body.range_start + 'T00:00:00+09:00');
-  const end = new Date(body.range_end + 'T23:59:59+09:00');
-  // 既存の fcid: 付きイベント（＝このアプリが作ったもの）だけ削除して入れ替える
-  cal.getEvents(start, end).forEach(function (ev) {
-    if ((ev.getDescription() || '').indexOf('fcid:') >= 0) ev.deleteEvent();
-  });
-  let n = 0;
-  (body.events || []).forEach(function (ev) {
-    const desc = (ev.desc || '') + '\nfcid:' + ev.key;
-    try {
-      if (ev.allday) {
-        if (ev.end && ev.end !== ev.start) {
-          // 期間もの（例：5日間のインターン）。終了日は翌日0時（排他的）で渡す
-          const endEx = new Date(ev.end + 'T00:00:00+09:00');
-          endEx.setDate(endEx.getDate() + 1);
-          cal.createAllDayEvent(ev.title, new Date(ev.start + 'T00:00:00+09:00'),
-            endEx, { description: desc });
-        } else {
-          cal.createAllDayEvent(ev.title, new Date(ev.start + 'T00:00:00+09:00'),
-            { description: desc });
-        }
-      } else {
-        cal.createEvent(ev.title, new Date(ev.start + '+09:00'),
-          new Date(ev.end + '+09:00'), { description: desc });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);  // 30秒待っても取れなければ例外（PC 側は失敗として記録し、次の回にやり直す）
+  try {
+    const cal = getCal();
+    const start = new Date(body.range_start + 'T00:00:00+09:00');
+    const end = new Date(body.range_end + 'T23:59:59+09:00');
+    const old = cal.getEvents(start, end).filter(function (ev) { return _fcidKey(ev) !== ''; });
+    const failedKeys = {};
+    let created = 0, failed = 0;
+    (body.events || []).forEach(function (ev) {
+      try {
+        _createEvent(cal, ev);
+        created++;
+      } catch (err) {
+        failed++;
+        failedKeys[String(ev.key)] = true;   // 1件の失敗で全体を止めない。この予定の古い分は消さない
       }
-      n++;
-    } catch (err) { /* 1件の失敗で全体を止めない */ }
-  });
-  return { ok: true, created: n };
+    });
+    let deleted = 0;
+    old.forEach(function (ev) {
+      if (failedKeys[_fcidKey(ev)]) return;
+      try { ev.deleteEvent(); deleted++; } catch (err) { /* 消せなかった古い分は次の同期で消す */ }
+    });
+    return { ok: true, created: created, failed: failed, deleted: deleted };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function _inboxFile() {
@@ -589,7 +630,7 @@ function _inboxFile() {
 }
 
 /** iPhoneショートカットからの「支出」「単発予定」「課題メモ」「習慣の完了」を受け取り箱に追記する。
- *  習慣完了: { action:'add', type:'habit_done', title(習慣名), level('full' か 'min'。空=full) }
+ *  習慣完了: { action:'add', type:'habit_done', title(習慣名) }（PC には参考の記録として残るだけ。習慣は完了にならない）
  *  支出:     { action:'add', type:'money', amount, category, detail }
  *  予定:     { action:'add', type:'event', title, date(yyyy-MM-dd), start(HH:mm), end(HH:mm) }
  *            複数日にまたがる予定は endDate(yyyy-MM-dd) も送る（date〜endDate の毎日に登録される）
@@ -598,7 +639,6 @@ function _inboxFile() {
  *  デスクトップ側のアプリが5分おきに読み取って、手入力と同じ形で登録する。 */
 function appendItem(body) {
   const count = _appendInbox({
-    ts: Date.now() / 1000,
     type: String(body.type || ''),
     amount: body.amount,
     category: String(body.category || ''),
@@ -610,7 +650,6 @@ function appendItem(body) {
     end: String(body.end || ''),
     note: String(body.note || ''),
     progress: String(body.progress || ''),
-    level: String(body.level || ''),
   });
   return { ok: true, count: count };
 }
@@ -619,6 +658,8 @@ const INBOX_KEEP_DAYS = 30;  // 受け取り箱に残す日数（PC は ts で�
 
 /** 受け取り箱に1件足す。スマホから続けて送られても片方が上書きで消えないよう、
  *  スクリプトのロック（LockService 公式）で1件ずつ書く。ついでに古い記録を消して箱が増え続けないようにする。
+ *  ts（記録の印）はロックの中で付け、箱の中の最後の ts より必ず大きくする
+ *  （PC は「取り込んだ最後の ts」より後だけを読むので、ロック待ちの間に後から入った記録を読み落とさないように）。
  *  戻り値は追記後の件数 */
 function _appendInbox(item) {
   const lock = LockService.getScriptLock();
@@ -627,8 +668,12 @@ function _appendInbox(item) {
     const file = _inboxFile();
     let arr = [];
     try { arr = JSON.parse(file.getBlob().getDataAsString() || '[]'); } catch (err) { arr = []; }
-    const cutoff = Date.now() / 1000 - INBOX_KEEP_DAYS * 24 * 3600;
+    const now = Date.now() / 1000;
+    const cutoff = now - INBOX_KEEP_DAYS * 24 * 3600;
+    let lastTs = 0;
+    arr.forEach(function (x) { lastTs = Math.max(lastTs, Number(x && x.ts) || 0); });
     arr = arr.filter(function (x) { return Number(x && x.ts) >= cutoff; });
+    item.ts = Math.max(now, lastTs + 0.001);
     arr.push(item);
     file.setContent(JSON.stringify(arr));
     return arr.length;

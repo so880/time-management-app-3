@@ -1,67 +1,90 @@
-"""📷 Webカメラのワーカー（F22・2026-11-01 夜）。PC の中だけで動き、外部には何も送らない。
+"""📷 Webカメラのワーカー（F22・2026-11-01 夜／在席の確かめ 2026-11-10）。PC の中だけで動き、外部には何も送らない。
 
-やること（どちらも設定でオフにできる。両方オフなら カメラは開かない）
+やること（どれも設定でオフにできる。全部オフなら カメラは開かない）
   1. 在席判定（presence_enabled）
-     約10秒ごとに1フレーム取り、OpenCV の顔検出（Haar cascade。opencv-python に同梱）で
-     「顔が映っているか」だけを判定 → POST /api/presence/ping {present: true/false}。
+     約2秒ごと（policy.PRESENCE_SAMPLE_SEC）に1フレーム取り、顔検出で「顔が映っているか」と確からしさ・明るさ・
+     顔の中心・キーボード／マウスの無操作の秒数を調べ、約10秒ごとにまとめて POST /api/presence/ping へ送る
+     （本体が起動のたびに作る合言葉 backend/data/worker_secret.txt を見出しに付ける）。
+     1分ごとの判定（P/A/D/N）と「タイマーの分のうち席にいた分」の数え方は本体（services/presence.py）。
      画像は保存しない。何をしているかは判定しない。
-  2. 時刻入り静止画の記録（webcam_log_enabled。10/30 に受け取った webcam_log.py 相当）
-     webcam_log_interval_sec（既定30秒）ごとに、左上に日時を描いた JPEG を
-     logs/webcam/YYYY-MM-DD/HHMMSS.jpg に保存。古い日（webcam_log_keep_days より前）のフォルダは消す。
-     1日分の一覧画像（make_summary.py 相当）は webcam_summary.py が作る（画面の「まとめ画像を作る」）。
+  2. 勉強ではない状態の判定に使う数値（2026-11-11。activity_vision.py）
+     本体（GET /api/activity/wanted）が「取って」と言う間だけ＝小窓のタイマーが動いている間（段階が記録だけ・本番）と、
+     評価の画面でラベルを選んでいる間だけ、約2秒ごとに人の姿勢・手・スマホらしい物の数値を取り、約10秒ごとに
+     POST /api/activity/samples へ送る。画像は保存も送信もしない。判定そのものは本体（services/activity.py）
+  3. カメラの映り方の確認（画面の その他 › 在席判定 › 「カメラの映り方を確かめる」）
+     画面が開いている間だけ（本体の印を約1秒ごとに見る）、約3枚/秒で幅480・品質70の JPEG と顔の枠を本体へ送る。
+     本体はメモリにだけ置いて画面に見せる（保存しない）。
+  カメラの画像はどれも保存しない（時刻入り静止画を logs/webcam/ に保存する機能は 2026-11-19 に廃止。依頼者の決定）。
+
+顔検出
+  - OpenCV の YuNet（cv2.FaceDetectorYN）。モデル models/face_detection_yunet_2023mar.onnx（OpenCV Zoo・MIT。
+    取得元と SHA256 は下の MODEL_URL / MODEL_SHA256。読み込む前にハッシュを確かめる）。横顔・うつむきにも強い
+  - モデルが無い・壊れている・この OpenCV に FaceDetectorYN が無いときは Haar（正面 alt2・横顔の左右・上半身）
 
 監視する時間は本体が決める（GET /api/presence/config の camera_ok / monitor）：
-  07:00〜21:00 のうち、授業（時間割＋Googleカレンダーの【大学】）と面接などの特例を除いた時間だけ。
+  07:00〜21:00 のうち、授業と面接などの特例・カメラ停止の時間を除いた時間（＋習慣の時間帯・タイマーの計測中）。
   それ以外はカメラを閉じる（ランプも消える）。
 
 起動：launcher.py / ensure_workers.py が venv の pythonw で起こす（blocker 等と同じ）。
 必要なパッケージ：backend/venv に opencv-python の 4 系
 （`backend\\venv\\Scripts\\python.exe -m pip install "opencv-python<5"`。5 系は顔検出 CascadeClassifier が無い）。
 無ければ logs/webcam.log に1行書いて、10分ごとに再確認するだけ（カメラは開かない）。
+本体との連絡は appctl.api_get / api_post（接続先は runtime.json の番号）。ログは logs/webcam.log（大きくなったら回す）。
 """
-import json
+import base64
+import hashlib
 import os
 import sys
 import time
-import traceback
-import urllib.request
-from datetime import datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-import appctl  # noqa: E402  本体の URL（番号は runtime.json から。8000 を直接書かない）
-LOGS = ROOT / "logs"
-WEBCAM_DIR = LOGS / "webcam"
+import appctl
+
+try:
+    import activity_vision   # 勉強ではない状態の判定に使う数値（numpy が要る。無ければその判定だけしない）
+except ImportError:
+    activity_vision = None
+
+try:
+    import winapi   # キーボード・マウスの無操作の秒数（Windows の API）
+except Exception:   # Windows 以外・読み込めないとき（無操作の秒数は送らない）
+    winapi = None
+
+policy = appctl.import_policy()   # 在席の判定の定数（backend/app/policy.py。本体と共通）
+
+api_get = appctl.api_get
+api_post = appctl.api_post
 
 CONFIG_EVERY = 20       # 設定・監視可否を聞く間隔（秒）
-DETECT_EVERY = 10       # 顔検出の間隔（秒）
+SAMPLE_SEC = policy.PRESENCE_SAMPLE_SEC   # 顔検出の間隔（秒）
+SEND_EVERY = 10         # サンプルをまとめて送る間隔（秒）
+KEEP_UNSENT = 30        # 送れなかったサンプルを持っておく数（本体は 60 秒より古いものを受け取らない）
 # カメラ番号：設定（その他 › 在席判定・カメラ の camera_index、既定 0）で選ぶ。
 # 環境変数 FC_CAMERA_INDEX があればそちらを優先する（起動時の一時的な切り替え用）
 ENV_CAMERA_INDEX = os.environ.get("FC_CAMERA_INDEX", "").strip()
 SCAN_MAX_INDEX = 4      # 「カメラを確認」で index 0〜4 を試す
-DETECT_WIDTH = 320      # 判定用に縮小する幅（軽くするため）
+DETECT_WIDTH = policy.PRESENCE_DETECT_WIDTH   # 判定用に縮小する幅（軽くするため。顔の中心もこの幅の画像の上の px）
+PREVIEW_POLL_SEC = 1.0  # 映り方の確認を始めたかを本体に聞く間隔
+PREVIEW_FPS = 3
+PREVIEW_WIDTH = 480
+PREVIEW_QUALITY = 70
+ACTIVITY_POLL_SEC = 2.0   # 勉強ではない状態の判定の数値を取るかを本体に聞く間隔
+CV_THREADS = 1            # OpenCV の計算に使うスレッド数（判定のモデルが CPU を使いすぎないように）
+
+# 顔検出のモデル（OpenCV Zoo の YuNet 2023mar。MIT License：models/LICENSE-face_detection_yunet.txt）
+MODEL_FILE = appctl.ROOT / "models" / "face_detection_yunet_2023mar.onnx"
+MODEL_URL = ("https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/"
+             "models/face_detection_yunet/face_detection_yunet_2023mar.onnx")
+MODEL_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+YUNET_MIN_SCORE = 0.3   # この確からしさ以上の候補を返す（在席とみなす基準は本体：presence_thresholds）
+HAAR_SCORES = {"frontal": 1.0, "profile": 0.9, "upperbody": 0.65}   # Haar には確からしさが無いので種類で決める
+
+
+_logger = appctl.get_logger("webcam", "webcam.log")
 
 
 def log(msg: str) -> None:
-    try:
-        LOGS.mkdir(parents=True, exist_ok=True)
-        with open(LOGS / "webcam.log", "a", encoding="utf-8") as f:
-            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
-    except OSError:
-        pass
-
-
-def api_get(path: str, timeout: float = 3.0):
-    with urllib.request.urlopen(appctl.backend_url() + path, timeout=timeout) as r:
-        return json.load(r)
-
-
-def api_post(path: str, body: dict, timeout: float = 3.0):
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(appctl.backend_url() + path, data=data, headers={"Content-Type": "application/json"},
-                                 method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+    _logger.info(msg)
 
 
 PIP_HINT = 'backend\\venv\\Scripts\\python.exe -m pip install "opencv-python<5"'
@@ -81,6 +104,193 @@ def _import_cv2():
     return cv2
 
 
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def model_ok(path: Path = MODEL_FILE, sha256: str = MODEL_SHA256) -> bool:
+    """モデルのファイルがあり、ハッシュが記録と同じか（違えば使わない＝Haar に切り替える）"""
+    try:
+        return path.is_file() and file_sha256(path) == sha256
+    except OSError as e:
+        log(f"顔検出のモデルを読めません: {e}")
+        return False
+
+
+class Detector:
+    """顔検出。detect(小さくした BGR 画像) → [(x, y, w, h, 確からしさ)]（その画像の上の px）"""
+
+    def __init__(self, cv2, model_path: Path = MODEL_FILE, sha256: str = MODEL_SHA256):
+        self.cv2 = cv2
+        self.yunet = None
+        self.haar: dict = {}
+        self.name = ""
+        if hasattr(cv2, "FaceDetectorYN") and model_ok(Path(model_path), sha256):
+            try:
+                self.yunet = cv2.FaceDetectorYN.create(str(model_path), "", (DETECT_WIDTH, DETECT_WIDTH * 3 // 4),
+                                                       YUNET_MIN_SCORE, 0.3, 5000)
+                self.name = "yunet"
+            except Exception as e:
+                log(f"YuNet を読み込めません（Haar を使います）: {type(e).__name__}: {e}")
+                self.yunet = None
+        elif not Path(model_path).is_file():
+            log(f"顔検出のモデルがありません（Haar を使います）: {model_path}")
+        else:
+            log(f"顔検出のモデルのハッシュが違うか、この OpenCV に FaceDetectorYN がありません（Haar を使います）: {model_path}")
+        if self.yunet is None:
+            base = Path(cv2.data.haarcascades)
+            for key, fname in (("frontal", "haarcascade_frontalface_alt2.xml"),
+                               ("profile", "haarcascade_profileface.xml"),
+                               ("upperbody", "haarcascade_upperbody.xml")):
+                c = cv2.CascadeClassifier(str(base / fname))
+                if c.empty():
+                    raise RuntimeError(f"顔検出モデルが読めません: {base / fname}")
+                self.haar[key] = c
+            self.name = "haar"
+
+    def detect(self, small) -> list[tuple[float, float, float, float, float]]:
+        cv2 = self.cv2
+        h, w = small.shape[:2]
+        if self.yunet is not None:
+            self.yunet.setInputSize((w, h))
+            _ok, faces = self.yunet.detect(small)
+            if faces is None:
+                return []
+            return [(float(f[0]), float(f[1]), float(f[2]), float(f[3]), float(f[14])) for f in faces]
+        gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+        out = []
+        for x, y, fw, fh in self._haar(gray, "frontal", (30, 30)):
+            out.append((x, y, fw, fh, HAAR_SCORES["frontal"]))
+        if not out:   # 正面が見つからないときだけ横顔（左向き・反転して右向き）と上半身
+            for x, y, fw, fh in self._haar(gray, "profile", (30, 30)):
+                out.append((x, y, fw, fh, HAAR_SCORES["profile"]))
+            flipped = cv2.flip(gray, 1)
+            for x, y, fw, fh in self._haar(flipped, "profile", (30, 30)):
+                out.append((w - x - fw, y, fw, fh, HAAR_SCORES["profile"]))
+        if not out:
+            for x, y, fw, fh in self._haar(gray, "upperbody", (60, 60)):
+                out.append((x, y, fw, fh, HAAR_SCORES["upperbody"]))
+        return out
+
+    def _haar(self, gray, key, min_size):
+        found = self.haar[key].detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=min_size)
+        return [] if found is None else [tuple(float(v) for v in f) for f in found]
+
+
+def shrink(cv2, frame, width: int):
+    """幅 width に縮めた画像と倍率（元の幅が小さければそのまま）"""
+    h, w = frame.shape[:2]
+    scale = width / float(w) if w > width else 1.0
+    small = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale != 1.0 else frame
+    return small, scale
+
+
+def frame_brightness(cv2, frame) -> float:
+    """フレームの平均輝度（0〜255）。真っ暗（カバー・仮想カメラ）の検知用"""
+    try:
+        return float(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).mean())
+    except Exception:
+        try:
+            return float(frame.mean())
+        except Exception:
+            return -1.0
+
+
+def make_sample(ts: float, faces: list, brightness: float, idle_sec: float | None, detector: str) -> dict:
+    """本体に送る1つのサンプル。顔の中心はいちばん確からしい顔のもの（判定用の画像の上の px）"""
+    best = max(faces, key=lambda f: f[4]) if faces else None
+    return {"ts": round(ts, 3), "score": round(best[4], 3) if best else 0.0, "faces": len(faces),
+            "brightness": round(brightness, 1) if brightness >= 0 else None,
+            "cx": round(best[0] + best[2] / 2, 2) if best else None,
+            "cy": round(best[1] + best[3] / 2, 2) if best else None,
+            "idle_sec": None if idle_sec is None else round(float(idle_sec), 1), "detector": detector}
+
+
+def preview_payload(cv2, frame, faces: list, scale: float, brightness: float, detector: str) -> dict:
+    """映り方の確認の1枚：幅 PREVIEW_WIDTH の JPEG（品質 PREVIEW_QUALITY）と、顔の枠（画像に対する割合）"""
+    img, _ = shrink(cv2, frame, PREVIEW_WIDTH)
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), PREVIEW_QUALITY])
+    if not ok:
+        raise RuntimeError("JPEG にできません")
+    fh, fw = frame.shape[:2]
+    out_faces = []
+    for x, y, w, h, s in faces:   # 判定用の画像（scale 倍）の px → 元の画像の割合
+        out_faces.append({"x": x / scale / fw, "y": y / scale / fh, "w": w / scale / fw, "h": h / scale / fh,
+                          "score": round(float(s), 3)})
+    return {"jpeg_b64": base64.b64encode(buf.tobytes()).decode("ascii"),
+            "width": int(img.shape[1]), "height": int(img.shape[0]), "faces": out_faces,
+            "brightness": round(brightness, 1) if brightness >= 0 else None, "detector": detector}
+
+
+class SampleBuffer:
+    """サンプルをためて SEND_EVERY 秒ごとに送る。送れなかった分は KEEP_UNSENT 個まで持っておく"""
+
+    def __init__(self):
+        self.items: list[dict] = []
+        self.first_at = 0.0
+
+    def add(self, sample: dict, now: float) -> None:
+        if not self.items:
+            self.first_at = now
+        self.items.append(sample)
+        del self.items[:-KEEP_UNSENT]
+
+    def due(self, now: float) -> bool:
+        return bool(self.items) and now - self.first_at >= SEND_EVERY
+
+    def take(self) -> list[dict]:
+        out, self.items = self.items, []
+        return out
+
+    def put_back(self, items: list[dict], now: float) -> None:
+        self.items = (items + self.items)[-KEEP_UNSENT:]
+        self.first_at = now
+
+
+class Secret:
+    """本体の合言葉（backend/data/worker_secret.txt）。本体が 403 を返したら読み直す（本体を再起動すると変わるため）"""
+
+    def __init__(self, reader=appctl.read_worker_secret):
+        self.reader = reader
+        self.value = ""
+
+    def headers(self) -> dict:
+        if not self.value:
+            self.value = self.reader()
+        return {appctl.WORKER_SECRET_HEADER: self.value}
+
+    def forget(self) -> None:
+        self.value = ""
+
+
+def send(path: str, body, secret: Secret, method: str = "POST"):
+    """合言葉を付けて送る。403（合言葉が古い）なら読み直して1回だけ送り直す"""
+    for attempt in (0, 1):
+        try:
+            if method == "GET":
+                return api_get(path, headers=secret.headers())
+            return api_post(path, body, headers=secret.headers())
+        except appctl.ApiError as e:
+            if e.status == 403 and attempt == 0:
+                secret.forget()
+                continue
+            raise
+
+
+def idle_now() -> float | None:
+    """キーボード・マウスの操作が無かった秒数（取れなければ None）"""
+    if winapi is None:
+        return None
+    try:
+        return float(winapi.idle_seconds())
+    except Exception:
+        return None
+
+
 class Camera:
     """カメラを必要なときだけ開く（閉じている間はランプも消える）"""
 
@@ -88,10 +298,8 @@ class Camera:
         self.cv2 = cv2
         self.cap = None
         self.index = index
-        cascade = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-        self.face = cv2.CascadeClassifier(str(cascade))
-        if self.face.empty():
-            raise RuntimeError(f"顔検出モデルが読めません: {cascade}")
+        self.detector = Detector(cv2)
+        log(f"顔検出：{self.detector.name}")
 
     def open(self) -> bool:
         if self.cap is not None and self.cap.isOpened():
@@ -106,21 +314,13 @@ class Camera:
             return False
         try:
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # 古いフレームをためない
-        except Exception:
-            pass
+        except Exception as e:   # 対応していないカメラもある（そのまま使う）
+            log(f"バッファの大きさを変えられません（そのまま使います）: {type(e).__name__}: {e}")
         # 開いた直後は自動露出が効く前の暗いフレームが来るので、1.5秒ぶん読み捨てる
         t = time.time()
         while time.time() - t < 1.5:
             self.cap.grab()
         return True
-
-    @staticmethod
-    def brightness(frame) -> float:
-        """フレームの平均輝度（0〜255）。真っ暗（カバー・仮想カメラ）の検知用"""
-        try:
-            return float(frame.mean())
-        except Exception:
-            return -1.0
 
     def info(self) -> dict:
         if self.cap is None:
@@ -165,16 +365,16 @@ class Camera:
                 try:
                     if cap is not None:
                         cap.release()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log(f"カメラ index={i} を閉じられません: {type(e).__name__}: {e}")
         return found
 
     def close(self) -> None:
         if self.cap is not None:
             try:
                 self.cap.release()
-            except Exception:
-                pass
+            except Exception as e:
+                log(f"カメラを閉じられません: {type(e).__name__}: {e}")
             self.cap = None
 
     def grab(self):
@@ -189,49 +389,68 @@ class Camera:
             return None
         return frame
 
-    def count_faces(self, frame) -> int:
-        cv2 = self.cv2
-        h, w = frame.shape[:2]
-        scale = DETECT_WIDTH / float(w) if w > DETECT_WIDTH else 1.0
-        small = cv2.resize(frame, (int(w * scale), int(h * scale))) if scale != 1.0 else frame
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        gray = cv2.equalizeHist(gray)
-        faces = self.face.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(40, 40))
-        return 0 if faces is None else len(faces)
+    def analyze(self, frame) -> dict:
+        """1フレームを調べる {small, scale, brightness, faces}（faces は判定用の画像の上の px）"""
+        small, scale = shrink(self.cv2, frame, DETECT_WIDTH)
+        return {"scale": scale, "brightness": frame_brightness(self.cv2, frame),
+                "faces": self.detector.detect(small)}
 
-    def save_still(self, frame, now: datetime) -> Path | None:
-        cv2 = self.cv2
-        day_dir = WEBCAM_DIR / now.strftime("%Y-%m-%d")
-        try:
-            day_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
+def camera_check(cam: Camera, secret: Secret) -> None:
+    """画面の「カメラを確認」：1回だけ撮って明るさ・顔の数・解像度を報告する（監視時間外でも動く）"""
+    result = {"ok": False, "error": "", "faces": 0, "brightness": None, "index": cam.index, "found": [],
+              "detector": cam.detector.name}
+    try:
+        result["found"] = cam.scan()
+        frame = cam.grab()
+        if frame is None:
+            result["error"] = f"カメラを開けません（index={cam.index}）"
+        else:
+            a = cam.analyze(frame)
+            best = max((f[4] for f in a["faces"]), default=0.0)
+            result.update({"ok": True, "faces": len(a["faces"]), "score": round(best, 3),
+                           "brightness": round(a["brightness"], 1), **cam.info()})
+    except Exception as e:
+        result["error"] = f"{type(e).__name__}: {e}"
+    try:
+        send("/api/presence/camera_result", result, secret)
+    except Exception as e:
+        log(f"カメラ確認の報告に失敗: {type(e).__name__}: {e}")
+    log(f"カメラ確認: {result}")
+
+
+class ActivitySampler:
+    """勉強ではない状態の判定に使う数値（activity_vision）。モデルは初めて要るときに読み込む（読み込めなければ二度と試さない）"""
+
+    def __init__(self, cv2):
+        self.cv2 = cv2
+        self.analyzer = None
+        self.failed = activity_vision is None
+        if self.failed:
+            log("activity_vision を読み込めません（勉強ではない状態の判定はしません）")
+        self.buf = SampleBuffer()
+
+    def ready(self) -> bool:
+        if self.analyzer is None and not self.failed:
+            t = time.perf_counter()
+            self.analyzer = activity_vision.Analyzer(self.cv2, log=log)
+            if not self.analyzer.ok:
+                self.failed = True
+            else:
+                log(f"判定用のモデルを読み込みました（{(time.perf_counter() - t) * 1000:.0f}ms）")
+        return self.analyzer is not None and self.analyzer.ok
+
+    def sample(self, frame, a: dict, ts: float, idle_sec, want: dict) -> dict | None:
+        """1枚 → 本体へ送る数値（ts つき）。モデルが使えなければ None"""
+        if not self.ready():
             return None
-        img = frame.copy()
-        stamp = now.strftime("%Y-%m-%d %H:%M:%S")
-        # 読みやすいように黒い縁取り＋白文字
-        cv2.putText(img, stamp, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(img, stamp, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
-        out = day_dir / (now.strftime("%H%M%S") + ".jpg")
-        cv2.imwrite(str(out), img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        best = max(a["faces"], key=lambda f: f[4]) if a["faces"] else None
+        f = self.analyzer.analyze(frame, best, a["scale"], idle_sec, bool(want.get("full")),
+                                  want.get("base_pitch"), want.get("rules") or {})
+        f.pop("phone_checked", None)
+        out = {"ts": round(ts, 3)}
+        for k, v in f.items():
+            out[k] = v if v is None or isinstance(v, bool) else (int(v) if k == "hands" else float(v))
         return out
-
-
-def cleanup_old(keep_days: int) -> None:
-    """keep_days より古い日の静止画フォルダとまとめ画像を消す（自分で作ったものだけ）"""
-    if not WEBCAM_DIR.exists():
-        return
-    limit = (datetime.now() - timedelta(days=keep_days)).strftime("%Y-%m-%d")
-    for p in WEBCAM_DIR.iterdir():
-        try:
-            if p.is_dir() and len(p.name) == 10 and p.name < limit:
-                for f in p.glob("*.jpg"):
-                    f.unlink()
-                p.rmdir()
-                log(f"古い静止画を削除: {p.name}")
-            elif p.is_file() and p.name.startswith("summary_") and p.name[8:18] < limit:
-                p.unlink()
-        except OSError:
-            pass
 
 
 def main() -> None:
@@ -242,22 +461,34 @@ def main() -> None:
         while cv2 is None:
             time.sleep(600)
             cv2 = _import_cv2()
+    try:
+        cv2.setNumThreads(CV_THREADS)
+    except Exception as e:
+        log(f"OpenCV のスレッド数を変えられません（そのまま使います）: {type(e).__name__}: {e}")
+    act = ActivitySampler(cv2)
+    act_want: dict = {}
     cam = Camera(cv2, int(ENV_CAMERA_INDEX) if ENV_CAMERA_INDEX.isdigit() else 0)
     if ENV_CAMERA_INDEX:
         log(f"環境変数 FC_CAMERA_INDEX={ENV_CAMERA_INDEX} を優先します（設定の camera_index は無視）")
+    secret = Secret()
+    buf = SampleBuffer()
     cfg = None
-    last_cfg = 0.0
-    last_detect = 0.0
-    last_still = 0.0
-    last_cleanup = 0.0
-    cam_fail_logged = False
+    last_cfg = last_sample = last_preview_poll = last_preview = 0.0
+    last_act_poll = last_act = 0.0
+    preview_on = False
+    cam_fail_logged = cfg_fail_logged = send_fail_logged = False
+    bad_index_logged = None
     while True:
         now_ts = time.time()
         if now_ts - last_cfg >= CONFIG_EVERY or cfg is None:
             try:
                 cfg = api_get("/api/presence/config")
-            except Exception:
-                cfg = None  # 本体未起動：カメラを閉じて待つ
+                cfg_fail_logged = False
+            except Exception as e:   # 本体未起動など：カメラを閉じて待つ（ログは続けて失敗した最初の1回だけ）
+                if not cfg_fail_logged:
+                    log(f"本体から設定を読めません（カメラを閉じて待ちます）: {type(e).__name__}: {e}")
+                    cfg_fail_logged = True
+                cfg = None
             last_cfg = now_ts
         if not cfg:
             cam.close()
@@ -267,74 +498,112 @@ def main() -> None:
             try:
                 cam.set_index(int(cfg.get("camera_index") or 0))
             except (TypeError, ValueError):
-                pass
+                if cfg.get("camera_index") != bad_index_logged:
+                    bad_index_logged = cfg.get("camera_index")
+                    log(f"camera_index の値が読めません（前の番号のまま）: {bad_index_logged!r}")
         want_presence = bool(cfg.get("monitor"))
-        wl = cfg.get("webcam_log") or {}
-        want_still = bool(wl.get("enabled")) and bool(cfg.get("camera_ok"))
-        # 画面の「カメラを確認」：1回だけ撮って明るさ・顔の数・解像度を報告する（監視時間外でも動く）
+        # 映り方の確認：画面が開いている間だけ（本体の印を約1秒ごとに見る）
+        if now_ts - last_preview_poll >= PREVIEW_POLL_SEC:
+            last_preview_poll = now_ts
+            try:
+                preview_on = bool((send("/api/presence/preview/wanted", None, secret, method="GET") or {}).get("active"))
+            except Exception:
+                preview_on = False
+        # 勉強ではない状態の判定：小窓のタイマーの間・評価の間だけ（カメラを使ってよい時間のときだけ聞く）
+        if not cfg.get("camera_ok") or act.failed:
+            act_want = {}
+        elif now_ts - last_act_poll >= ACTIVITY_POLL_SEC:
+            last_act_poll = now_ts
+            try:
+                act_want = send("/api/activity/wanted", None, secret, method="GET") or {}
+            except Exception:
+                act_want = {}
+        want_activity = bool(act_want.get("active"))
         if (cfg.get("camera") or {}).get("test_pending"):
             cfg["camera"]["test_pending"] = False
-            result = {"ok": False, "error": "", "faces": 0, "brightness": None,
-                      "index": cam.index, "found": []}
-            try:
-                result["found"] = cam.scan()
-                frame = cam.grab()
-                if frame is None:
-                    result["error"] = f"カメラを開けません（index={cam.index}）"
-                else:
-                    result.update({"ok": True, "faces": int(cam.count_faces(frame)),
-                                   "brightness": round(cam.brightness(frame), 1), **cam.info()})
-            except Exception as e:
-                result["error"] = f"{type(e).__name__}: {e}"
-            try:
-                api_post("/api/presence/camera_result", result)
-            except Exception as e:
-                log(f"カメラ確認の報告に失敗: {type(e).__name__}: {e}")
-            log(f"カメラ確認: {result}")
-            if not (want_presence or want_still):
+            camera_check(cam, secret)
+            if not (want_presence or preview_on or want_activity):
                 cam.close()
-        if not (want_presence or want_still):
+        if act.buf.due(now_ts) or (act.buf.items and not want_activity):
+            items = act.buf.take()
+            try:
+                send("/api/activity/samples", {"samples": items}, secret)
+            except Exception as e:
+                act.buf.put_back(items, now_ts)
+                if not send_fail_logged:
+                    log(f"判定の数値を送れません（次にまとめて送ります）: {type(e).__name__}: {e}")
+                    send_fail_logged = True
+        if buf.due(now_ts) or (buf.items and not want_presence):
+            items = buf.take()
+            try:
+                send("/api/presence/ping", {"samples": items}, secret)
+                send_fail_logged = False
+            except Exception as e:
+                buf.put_back(items, now_ts)
+                if not send_fail_logged:
+                    log(f"在席のサンプルを送れません（次にまとめて送ります）: {type(e).__name__}: {e}")
+                    send_fail_logged = True
+        if not (want_presence or preview_on or want_activity):
             cam.close()
-            time.sleep(2)
-            continue
-        now = datetime.now()
-        need_detect = want_presence and (now_ts - last_detect >= DETECT_EVERY)
-        interval = max(10, int(wl.get("interval_sec") or 30))
-        need_still = want_still and (now_ts - last_still >= interval)
-        if not (need_detect or need_still):
             time.sleep(1)
+            continue
+        need_sample = want_presence and now_ts - last_sample >= SAMPLE_SEC
+        need_activity = want_activity and now_ts - last_act >= float(act_want.get("sample_sec") or SAMPLE_SEC)
+        need_preview = preview_on and now_ts - last_preview >= 1.0 / PREVIEW_FPS
+        if not (need_sample or need_preview or need_activity):
+            time.sleep(0.05)
             continue
         frame = cam.grab()
         if frame is None:
             if not cam_fail_logged:
                 log(f"カメラを開けません（index={cam.index}。他のアプリが使用中か、接続を確認）")
                 cam_fail_logged = True
-            time.sleep(15)
+            if need_preview:
+                last_preview = now_ts
+                try:
+                    send("/api/presence/preview/frame", {"error": f"カメラを開けません（番号 {cam.index}）"}, secret)
+                except Exception as e:
+                    log(f"映り方の確認の報告に失敗: {type(e).__name__}: {e}")
+            time.sleep(2 if preview_on else 15)
             continue
         cam_fail_logged = False
-        if need_detect:
-            last_detect = now_ts
+        a = None
+        if need_sample or need_preview or need_activity:
             try:
-                n = cam.count_faces(frame)
-                api_post("/api/presence/ping", {"present": n > 0, "faces": int(n),
-                                                "brightness": round(cam.brightness(frame), 1)})
+                a = cam.analyze(frame)
             except Exception as e:
-                log(f"判定/送信に失敗: {type(e).__name__}: {e}")
-        if need_still:
-            last_still = now_ts
+                log(f"顔検出に失敗: {type(e).__name__}: {e}")
+        if need_sample:
+            last_sample = now_ts
+            if a is not None:
+                buf.add(make_sample(now_ts, a["faces"], a["brightness"], idle_now(), cam.detector.name), now_ts)
+        if need_activity:
+            last_act = now_ts
+            if a is not None:
+                try:
+                    item = act.sample(frame, a, now_ts, idle_now(), act_want)
+                    if item is not None:
+                        act.buf.add(item, now_ts)
+                except Exception as e:
+                    log(f"判定の数値を取れません: {type(e).__name__}: {e}")
+        if need_preview and a is not None:
+            last_preview = now_ts
             try:
-                cam.save_still(frame, now)
+                send("/api/presence/preview/frame",
+                     preview_payload(cv2, frame, a["faces"], a["scale"], a["brightness"], cam.detector.name), secret)
+            except appctl.ApiError as e:
+                if e.status == 409:
+                    preview_on = False   # 画面が閉じられた・2分たった
+                else:
+                    log(f"映り方の確認の画像を送れません: {e}")
             except Exception as e:
-                log(f"静止画の保存に失敗: {type(e).__name__}: {e}")
-            if now_ts - last_cleanup > 3600:
-                last_cleanup = now_ts
-                cleanup_old(max(1, int(wl.get("keep_days") or 14)))
-        time.sleep(1)
+                log(f"映り方の確認の画像を送れません: {type(e).__name__}: {e}")
+        time.sleep(0.05)
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception:
-        log("webcam_worker エラー:\n" + traceback.format_exc())
+        _logger.exception("webcam_worker エラー")
         raise

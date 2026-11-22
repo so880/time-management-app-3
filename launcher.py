@@ -2,7 +2,8 @@
 
 使い方:
   pythonw launcher.py          … 全部起動し、準備ができたらブラウザを開く（start_all.bat）
-  pythonw launcher.py auto     … 全部起動するがブラウザは開かない（見守りタスク・ログオン時用）
+  pythonw launcher.py auto     … 全部起動する（見守りタスク・ログオン時用）。ブラウザは PC の起動ごとに1回だけ開く
+  （どちらも、アプリのタブがもう開いていれば新しく開かず、そのタブに最新にするよう頼む：open_or_refresh_tab）
   pythonw launcher.py widget   … 小窓だけ起こす
   pythonw launcher.py backend  … 本体だけ起動し直す（本体の .py を変えたあと。画面・小窓・ワーカーはそのまま）
   pythonw launcher.py restart  … 全部止めて最新のコードで起動し直す（restart_all.bat。ブラウザは開かない）
@@ -10,9 +11,11 @@
 起動するもの（すべてウィンドウなし。出力は logs/ に書く）:
   - 制限・記録ワーカー blocker.py / site_blocker.py / pc_tracker.py / webcam_worker.py（venv の pythonw）
   - 小窓 quick_widget.py（計測中の状態はファイルに残るので、restart で止めても続きから再開する）
+  - 制限が始まる前のお知らせ lock_notice.py（表示だけ。小窓と同じ pythonw）
   - 本体   python -m fastapi run（自動再読み込みなし・127.0.0.1 のみ） → logs/backend.log
   - 画面   npm run dev（Vite。本体へは Vite の proxy で中継）            → logs/frontend.log
-  - 見守りタスク「FocusCafe Guard」が無ければ登録
+  - 見守りタスク「FocusCafe Guard」（appctl.GUARD_TASK）が無ければ登録
+知らない引数で呼ばれたら、何もせずにログに残して終わる。
 
 ポート：本体は 8000、画面は 5173 を使う。他のアプリが使っていれば空いている番号を自分で選び、
 backend/data/runtime.json に書く（小窓・ワーカー・ブラウザはそこから接続先を知る。appctl.py）。
@@ -29,6 +32,7 @@ import traceback
 import appctl
 
 LOGNAME = "launcher.log"
+MODES = ("", "auto", "widget", "backend", "restart")
 
 
 def log(msg: str) -> None:
@@ -41,9 +45,7 @@ def ensure_workers(restart: bool = False) -> None:
     if restart:
         appctl.stop_scripts(appctl.WORKERS, LOGNAME)
     for s in appctl.WORKERS:
-        appctl.dedupe(s, LOGNAME)
-        if not appctl.running(s):
-            appctl.start_script(s)
+        appctl.ensure_running(s, LOGNAME)
 
 
 def ensure_widget(restart: bool = False) -> None:
@@ -52,6 +54,13 @@ def ensure_widget(restart: bool = False) -> None:
     if not appctl.running(appctl.WIDGET):
         appctl.spawn([appctl.widget_python(), str(appctl.ROOT / appctl.WIDGET)], logfile="widget.log")
         log("小窓を起動しました")
+
+
+def ensure_notice(restart: bool = False) -> None:
+    """制限が始まる前のお知らせ（lock_notice.py。小窓と同じ PySide6 の pythonw で動かす）"""
+    if restart:
+        appctl.stop_scripts((appctl.NOTICE,), LOGNAME)
+    appctl.ensure_running(appctl.NOTICE, LOGNAME, start=lambda: appctl.start_notice(LOGNAME))
 
 
 def wait_until(check, seconds: int) -> bool:
@@ -105,23 +114,34 @@ def ensure_frontend(api_port: int, force_restart: bool = False) -> int:
     return port
 
 
+def ensure_remote_serve() -> None:
+    """設定「スマホから使う」（remote_enabled）がオンなら、今の画面の番号を Tailscale Serve で tailnet に出し直す
+    （画面の番号が変わってもスマホの URL は同じまま）。オフ・tailscale が無いときは何もしない（docs/PHONE.md）"""
+    s = appctl.read_settings(["remote_enabled"]) or {}
+    if not s.get("remote_enabled"):
+        return
+    ok, out = appctl.serve_frontend(appctl.frontend_port())
+    log(f"スマホから使う：Tailscale Serve を{'設定しました' if ok else '設定できません'}（画面 {appctl.frontend_port()} 番）"
+        + ("" if ok else f"：{out[:200]}"))
+
+
 def ensure_guard_task() -> None:
     """見守りタスク（1分ごとに ensure_workers.py）が無い・古い形式なら登録し直す"""
     try:
-        q = subprocess.run(["schtasks", "/Query", "/TN", "FocusCafe Guard", "/V", "/FO", "LIST"],
+        q = subprocess.run(["schtasks", "/Query", "/TN", appctl.GUARD_TASK, "/V", "/FO", "LIST"],
                            capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
                            creationflags=appctl.NO_WINDOW)
         if q.returncode == 0 and "ensure_workers.bat" not in (q.stdout or ""):
             return
         tr = f'"{appctl.VENV_PYW}" "{appctl.ROOT / "ensure_workers.py"}"'
         # ONLOGON のタスクは管理者権限が要るので harden_install.bat に任せる（1分ごとのタスクで十分）
-        subprocess.run(["schtasks", "/Delete", "/TN", "FocusCafe Guard", "/F"],
+        subprocess.run(["schtasks", "/Delete", "/TN", appctl.GUARD_TASK, "/F"],
                        capture_output=True, stdin=subprocess.DEVNULL, creationflags=appctl.NO_WINDOW)
-        subprocess.run(["schtasks", "/Create", "/TN", "FocusCafe Guard", "/SC", "MINUTE", "/MO", "1",
+        subprocess.run(["schtasks", "/Create", "/TN", appctl.GUARD_TASK, "/SC", "MINUTE", "/MO", "1",
                         "/TR", tr, "/F"], capture_output=True, stdin=subprocess.DEVNULL,
                        creationflags=appctl.NO_WINDOW)
         log("見守りタスクを登録しました")
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError) as e:
         log(f"見守りタスクの確認・登録に失敗: {type(e).__name__}: {e}")
 
 
@@ -130,9 +150,22 @@ def open_browser() -> None:
     webbrowser.open(appctl.frontend_url())
 
 
+def open_or_refresh_tab() -> None:
+    """アプリのタブがもう開いていれば新しく開かず、そのタブに「最新にして」と頼む。無ければブラウザで開く。
+    本体を起動したばかりなら、ブラウザが前回のタブを復元して知らせてくるまで少し待ってから決める（appctl.app_tab_open）"""
+    if appctl.app_tab_open():
+        appctl.request_tab_refresh()
+        log("アプリのタブが開いているので、新しいタブは開きません（そのタブに戻ると最新の状態に読み直します）")
+        return
+    open_browser()
+
+
 # ======================= 入口 =======================
 def main() -> None:
     mode = (sys.argv[1] if len(sys.argv) > 1 else "").lower()
+    if mode not in MODES:
+        log(f"知らない起動の仕方なので何もしません: {mode!r}（使えるもの: {', '.join(m or '（なし）' for m in MODES)}）")
+        return
     if not appctl.VENV_PY.exists():
         log("venv が見つかりません（scripts\\setup_env.bat を先に実行）")
         return
@@ -147,6 +180,7 @@ def main() -> None:
     if mode == "backend":
         api = ensure_backend(force_restart=True)
         ensure_frontend(api)   # 本体の番号が変わったときだけ画面も起動し直す
+        ensure_remote_serve()
         return
 
     restart = mode == "restart"
@@ -155,17 +189,22 @@ def main() -> None:
     ensure_workers(restart=restart)
     api = ensure_backend(force_restart=restart)
     ensure_frontend(api, force_restart=restart)
+    ensure_remote_serve()   # スマホから使う（オンのときだけ）
     ensure_widget(restart=restart)
+    ensure_notice(restart=restart)
     log(f"起動完了：本体 {api} 番・画面 {appctl.frontend_port()} 番")
-    # ブラウザを開くのは引数なし（start_all.bat）のときだけ。restart はすでに開いているタブが
-    # 画面の再起動後に自動で再接続するので新しいタブを開かない（takeover で古いタブが閉じる案内になるため）
-    if mode == "":
-        open_browser()
+    # ブラウザを開くのは start_all.bat（引数なし）と、PC の起動のあと最初の auto（見守りタスク）。restart はすでに開いているタブが
+    # 画面の再起動後に自動で再接続するので新しいタブを開かない
+    # 見守りタスクの auto は、PC を起動してから1回目だけ開く（runtime.json の browser_boot。毎分開かない）
+    # どちらも、アプリのタブがもう開いていれば新しく開かない（open_or_refresh_tab。2026-11-19）
+    if mode == "" or (mode == "auto" and not appctl.same_boot(appctl.read_runtime().get("browser_boot"))):
+        open_or_refresh_tab()
+        appctl.write_runtime(browser_boot=appctl.boot_time())
 
 
 if __name__ == "__main__":
-    log(f"launcher 開始: {sys.executable} {sys.argv[1:]}")
+    log(f"起動役を開始: {sys.executable} {sys.argv[1:]}")
     try:
         main()
     except Exception:
-        log("launcher エラー:\n" + traceback.format_exc())
+        log("起動役のエラー:\n" + traceback.format_exc())

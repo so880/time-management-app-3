@@ -1,0 +1,221 @@
+/* =====================================================================
+   ホーム以外のタブの共通部品。ios/soft/parts.jsx と対になる
+   - すべて .sft の下に閉じる（従来の画面には影響しない）
+   - 値（--mat-* / --row-bg / --spring など）は tokens.css。ホームの soft（home-soft.css）と同じ：丸い面・浮いた半透明の層・余白で分ける・ばねの動き
+   - 旧スタイル（styles/base.css の body.liquid-glass button など）より後に読み込み、同じ強さ以上で上書きする
+     ボタンの色は変数（--b-bg / --b-fg）で渡す。押した・乗せたときも同じ変数を使うので旧スタイルに負けない
+   ===================================================================== */
+.sft {
+  font-family: var(--font);
+  color: var(--label);
+}
+.sft *, .sft *::before, .sft *::after { box-sizing: border-box; text-shadow: none; }
+.sft :is(h1, h2, h3, h4, p) { margin: 0; }
+.sft :focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+
+/* ---- ボタンの初期化（旧スタイルの緑・浮き上がりを消す） ---- */
+body .sft button, body .sft button:hover, body .sft button:active {
+  appearance: none; -webkit-appearance: none;
+  margin: 0; border: none; border-radius: var(--b-r, 999px);
+  background: var(--b-bg, var(--fill-2)); color: var(--b-fg, var(--tint));
+  box-shadow: none; text-shadow: none; filter: none; transform: none;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  font-family: var(--font); letter-spacing: 0;
+  cursor: pointer;
+  transition: transform 0.45s var(--spring), background-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
+}
+body .sft button { font-size: var(--fs-subhead); font-weight: 600; padding: 6px 14px; min-height: 32px; line-height: 20px; }
+body .sft button:hover { background: var(--b-bg-h, var(--b-bg, var(--fill))); }
+body .sft button:active:not(:disabled) { transform: scale(var(--b-press, 0.96)); transition-duration: 0.08s; }
+body .sft button:disabled { opacity: 0.4; cursor: default; }
+body .sft button svg { width: 16px; height: 16px; flex: 0 0 auto; }
+
+/* ---- 入力欄（丸い面。枠線なし） ---- */
+body .sft input[type="text"], body .sft input[type="number"], body .sft input[type="date"], body .sft input[type="time"],
+body .sft input[type="password"], body .sft input[type="search"], body .sft input[type="url"], body .sft select, body .sft textarea {
+  background: var(--fill-2); color: var(--label); border: none; border-radius: 12px;
+  min-height: 40px; padding: 8px 12px; font-family: var(--font); font-size: var(--fs-body); line-height: var(--lh-body);
+  backdrop-filter: none; -webkit-backdrop-filter: none; box-shadow: none; max-width: 100%; min-width: 0;
+  color-scheme: dark;
+}
+html[data-theme="light"] body .sft :is(input, select, textarea) { color-scheme: light; }
+body .sft :is(input, select, textarea):focus { outline: none; box-shadow: 0 0 0 2px var(--tint); border: none; }
+body .sft :is(input, textarea)::placeholder { color: var(--label-3); }
+body .sft select option { background: var(--surface); color: var(--label); }
+body .sft input[type="checkbox"]:checked { background: var(--c-green); }
+
+/* ---- ページと大きな見出し ---- */
+.sft-page { font-size: var(--fs-body); line-height: var(--lh-body); }
+.sft-top { position: relative; }
+.sft-body { padding-bottom: var(--sp-6); scrollbar-width: thin; scrollbar-color: var(--fill) transparent; }
+.sft-lt { display: flex; align-items: center; gap: var(--sp-3) var(--sp-4); min-height: 52px; margin: 0 0 var(--sp-4); flex-wrap: wrap; }
+.sft-lt-main { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; flex: 1 1 auto; }
+.sft-lt-text { min-width: 0; display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; }
+.sft .sft-lt-title { font-size: var(--fs-large); line-height: var(--lh-large); font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+.sft .sft-lt-sub { color: var(--label-2); font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 400; font-variant-numeric: tabular-nums; }
+.sft-lt-acts { display: flex; align-items: center; gap: var(--sp-2); margin-left: auto; flex: 0 0 auto; }
+
+/* ---- 丸いボタン・文字つきボタン ---- */
+body .sft button.sft-round {
+  width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  --b-bg: var(--fill-2); --b-fg: var(--label); --b-bg-h: var(--fill);
+}
+body .sft button.sft-round svg { width: 20px; height: 20px; }
+body .sft button.sft-round.sm { width: 32px; height: 32px; }
+body .sft button.sft-round.sm svg { width: 16px; height: 16px; }
+body .sft button.sft-round.tint { --b-bg: var(--tint-soft); --b-fg: var(--tint); --b-bg-h: rgba(10, 132, 255, 0.26); }
+body .sft button.sft-round.ghost { --b-bg: transparent; --b-bg-h: var(--fill-2); }
+body .sft button.sft-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 36px; min-height: 0; padding: 0 16px; border-radius: 18px; white-space: nowrap; flex: 0 0 auto;
+  --b-bg: var(--fill-2); --b-fg: var(--label); --b-bg-h: var(--fill);
+}
+body .sft button.sft-pill.tint { --b-bg: var(--tint-soft); --b-fg: var(--tint); --b-bg-h: rgba(10, 132, 255, 0.26); }
+body .sft button[type="submit"] { --b-bg: var(--tint); --b-fg: var(--tint-fg); --b-bg-h: var(--tint); }
+body .sft button.sft-pill.solid { --b-bg: var(--tint); --b-fg: var(--tint-fg); --b-bg-h: var(--tint); }
+body .sft button.sft-pill.solid:hover { filter: brightness(1.08); }
+body .sft button.sft-pill.text { --b-bg: transparent; --b-fg: var(--tint); --b-bg-h: var(--fill-2); padding: 0 10px; }
+body .sft button.sft-pill.danger { --b-bg: var(--c-red-soft); --b-fg: var(--c-red); --b-bg-h: rgba(255, 69, 58, 0.26); }
+body .sft button.sft-pill.green { --b-bg: var(--c-green-soft); --b-fg: var(--c-green); --b-bg-h: rgba(48, 209, 88, 0.26); }
+body .sft button.sft-pill.sm { height: 30px; padding: 0 12px; border-radius: 15px; font-size: var(--fs-footnote); }
+
+/* ---- 切り替え（下地が滑る） ---- */
+.sft-seg {
+  position: relative; display: inline-flex; padding: 3px; gap: 0; border-radius: 20px; background: var(--fill-2);
+  max-width: 100%; overflow: hidden;
+}
+.sft-seg-thumb {
+  position: absolute; top: 3px; bottom: 3px; left: 0; border-radius: 17px; background: var(--seg-on);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25), inset 0 0 0 0.5px var(--mat-edge);
+}
+.sft-seg.ready .sft-seg-thumb { transition: transform 0.55s var(--spring), width 0.55s var(--spring); }
+body .sft button.sft-seg-btn {
+  position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; min-height: 0; padding: 0 18px; border-radius: 17px; white-space: nowrap; flex: 1 1 auto;
+  --b-bg: transparent; --b-bg-h: transparent; --b-fg: var(--label-2); font-weight: 500;
+}
+body .sft button.sft-seg-btn.on { --b-fg: var(--label); font-weight: 600; }
+
+/* ---- 「…」メニュー（浮いた層） ---- */
+.sft-menu {
+  position: fixed; z-index: 450; min-width: 248px; max-width: min(340px, calc(100vw - 16px)); overflow-y: auto;
+  padding: 6px; border-radius: 20px; background: var(--mat-pop);
+  backdrop-filter: blur(30px) saturate(180%); -webkit-backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: inset 0 0 0 0.5px var(--mat-edge), var(--mat-shadow);
+  transform-origin: top right; animation: sftPop 0.5s var(--spring) both;
+}
+@keyframes sftPop { from { transform: scale(0.4); opacity: 0; } 40% { opacity: 1; } }
+body .sft button.sft-menu-item {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 14px; text-align: left;
+  --b-bg: transparent; --b-bg-h: var(--fill-2); --b-fg: var(--label); --b-press: 0.98; font-weight: 400; font-size: var(--fs-body);
+  animation: sftItemIn 0.4s var(--spring-smooth) both; animation-delay: calc(var(--i, 0) * 18ms);
+}
+@keyframes sftItemIn { from { opacity: 0; transform: translateY(-4px); } }
+body .sft button.sft-menu-item.danger { --b-fg: var(--c-red); }
+.sft-menu-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.sft-menu-text span { color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); }
+.sft-menu-ic { display: inline-flex; color: var(--label-2); }
+.sft-menu-ic svg { width: 20px; height: 20px; }
+.sft-menu-div { height: 6px; margin: 4px 8px; border-top: 0.5px solid var(--separator); }
+
+/* ---- シート（ホームと同じ部品。見た目はここで持つ） ---- */
+.sft-host .hm-sheet.hd-sheet {
+  position: fixed; z-index: 401; left: 0; right: 0; bottom: 0; margin: 0 auto;
+  width: min(600px, 100%); max-height: 88vh; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  font-family: var(--font); color: var(--label); font-size: var(--fs-body); line-height: var(--lh-body);
+  background: var(--bg-grouped); border-radius: 28px 28px 0 0;
+  padding: 0 var(--sp-5) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+  box-shadow: inset 0 0.5px 0 var(--mat-edge), var(--mat-shadow); outline: none;
+}
+.sft-host .hm-sheet.hd-sheet.wide { width: min(760px, 100%); max-height: 92vh; }
+.sft-host .hd-sheet-grip { margin: 0 calc(-1 * var(--sp-5)) var(--sp-2); padding-left: var(--sp-5); padding-right: var(--sp-5); }
+.sft-host .hm-sheet-title { font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 700; }
+body .sft-host button.hm-sheet-close { width: 32px; height: 32px; min-height: 0; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; --b-bg: var(--fill-2); --b-fg: var(--label-2); }
+.sft-sheet-body { display: flex; flex-direction: column; gap: var(--sp-4); padding-top: var(--sp-1); }
+
+/* ---- まとまり（「設定」アプリ風）と行 ---- */
+.sft-group { margin: 0 0 var(--sp-6); min-width: 0; }
+.sft .sft-gt { display: flex; align-items: baseline; gap: 8px; margin: 0 var(--sp-4) var(--sp-2); color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); font-weight: 600; }
+.sft .sft-gt > :last-child:not(:first-child) { margin-left: auto; font-weight: 400; }
+.sft-gl { border-radius: var(--r-group); corner-shape: squircle; background: var(--row-bg); overflow: hidden; }
+.sft .sft-gf { margin: var(--sp-2) var(--sp-4) 0; color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); }
+.sft-row {
+  position: relative; display: flex; align-items: center; gap: var(--sp-3); width: 100%; min-height: 52px; padding: 8px 16px;
+  text-align: left; color: var(--label); font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 400;
+}
+.sft-row + .sft-row::before { content: ''; position: absolute; top: 0; left: var(--sep-l, 16px); right: 0; border-top: 0.5px solid var(--separator); }
+.sft-row:has(.sft-ic) { --sep-l: 60px; }
+body .sft button.sft-row { --b-bg: transparent; --b-bg-h: var(--row-bg-hover); --b-fg: var(--label); --b-r: 0; --b-press: 1; padding: 8px 16px; font-weight: 400; font-size: var(--fs-body); }
+body .sft button.sft-row:active:not(:disabled) { background: var(--fill-2); }
+body .sft button.sft-row.is-sel { --b-bg: var(--tint-soft); --b-bg-h: var(--tint-soft); }
+.sft-ic {
+  flex: 0 0 32px; width: 32px; height: 32px; border-radius: 9px; corner-shape: squircle;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--ic, var(--tint)) 20%, transparent); color: var(--ic, var(--tint));
+}
+.sft-ic svg { width: 19px; height: 19px; }
+.sft-row-lead { flex: 0 0 auto; display: flex; align-items: center; color: var(--label-2); }
+.sft-row-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.sft-row-title { overflow-wrap: anywhere; }
+.sft-row-sub { color: var(--label-2); font-size: var(--fs-subhead); line-height: var(--lh-subhead); }
+.sft-row-right { flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-2); color: var(--label-2); font-size: var(--fs-subhead); }
+.sft-row-chev { width: 16px; height: 16px; flex: 0 0 auto; color: var(--label-3); }
+
+/* ---- 余白で区切るまとまり ---- */
+.sft-sec { margin: 0 0 var(--sp-8); min-width: 0; }
+.sft .sft-sec-title { display: flex; align-items: baseline; gap: var(--sp-3); margin: 0 0 var(--sp-3); font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 700; }
+.sft .sft-sec-title > :last-child:not(:first-child) { margin-left: auto; font-size: var(--fs-subhead); font-weight: 400; color: var(--label-2); }
+
+/* ---- 状態のカプセル・補足 ---- */
+.sft-cap { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--fill-2); color: var(--label-2); font-size: var(--fs-footnote); font-weight: 600; white-space: nowrap; }
+.sft-cap.tint { background: var(--tint-soft); color: var(--tint); }
+.sft-cap.green { background: var(--c-green-soft); color: var(--c-green); }
+.sft-cap.orange { background: var(--c-orange-soft); color: var(--c-orange); }
+.sft-cap.red { background: var(--c-red-soft); color: var(--c-red); }
+.sft .sft-note { color: var(--label-2); font-size: var(--fs-subhead); line-height: var(--lh-subhead); }
+.sft-num { font-variant-numeric: tabular-nums; }
+
+/* =====================================================================
+   旧部品の着せ替え（.sft の中に置いたときだけ）
+   ルーレット項目・設定・就活などの画面や、マネーの取り込みなどを中に入れたとき、
+   緑の枠・すりガラスの箱をやめて、丸い面と余白に揃える（中身と操作はそのまま）
+   ===================================================================== */
+.sft .w-label, .sft .ios-widget summary.w-label {
+  color: var(--label); font-size: var(--fs-headline); line-height: var(--lh-headline); font-weight: 600; letter-spacing: 0; text-transform: none; margin: 0 0 var(--sp-2);
+}
+.sft .w-big { font-size: 28px; line-height: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sft .w-sub, .sft .caption { color: var(--label-2); font-size: var(--fs-subhead); line-height: var(--lh-subhead); }
+.sft .edit-row { gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.sft .ios-list { background: var(--row-bg); border: none; border-radius: var(--r-group); box-shadow: none; overflow: hidden; }
+.sft .ios-list > * + * { border-top: 0.5px solid var(--separator); }
+.sft .ios-row { color: var(--label); }
+.sft .r-sub { color: var(--label-2); }
+.sft .info-box, .sft .success-box, .sft .warn-box {
+  border: none; border-radius: 14px; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; animation: none;
+  background: var(--tint-soft); color: var(--label); padding: 10px 14px; margin: 0 0 var(--sp-2);
+}
+.sft .success-box { background: var(--c-green-soft); }
+.sft .warn-box { background: var(--c-orange-soft); }
+.sft .seg { background: var(--fill-2); border: none; border-radius: 20px; padding: 3px; box-shadow: none; }
+body .sft .seg .seg-btn { border-radius: 17px; --b-bg: transparent; --b-bg-h: transparent; --b-fg: var(--label-2); font-weight: 500; min-height: 32px; }
+body .sft .seg .seg-btn.on, body .sft .seg .seg-btn.on:hover { background: var(--seg-on); color: var(--label); font-weight: 600; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
+body .sft .sort-chip { --b-bg: var(--fill-2); --b-fg: var(--label-2); border: none; font-weight: 500; }
+body .sft .sort-chip.on, body .sft .sort-chip.on:hover { background: var(--tint-soft); color: var(--tint); border: none; }
+body .sft button.icon { --b-bg: var(--fill-2); --b-fg: var(--label-2); padding: 4px 12px; }
+body .sft button.small { font-size: var(--fs-subhead); padding: 4px 14px; }
+.sft .life-chip { border: none; color: var(--label-2); background: var(--fill-2); border-radius: 10px; font-size: var(--fs-footnote); }
+.sft .hbar-label, .sft .hbar-val { color: var(--label-2); font-size: var(--fs-footnote); }
+.sft .hbar-track { background: var(--fill-2); border-radius: 4px; }
+.sft .hbar-fill { border-radius: 4px; }
+.sft .life-form { background: transparent; border: none; padding: 0; }
+
+/* 戻るヘッダー（その他から開いた画面） */
+
+@media (prefers-reduced-motion: reduce) {
+  .sft *, .sft *::before, .sft *::after { animation-duration: 1ms !important; animation-delay: 0s !important; transition-duration: 1ms !important; }
+}
+
+/* 確認のシート（components/ConfirmHost.jsx） */
+.sft-host .confirm-body { display: flex; flex-direction: column; gap: var(--sp-4); }
+.sft-host .confirm-msg { margin: 0; font-size: var(--fs-body); line-height: var(--lh-body); color: var(--label); white-space: pre-wrap; }
+.sft-host .confirm-acts { display: flex; justify-content: flex-end; gap: var(--sp-2); }

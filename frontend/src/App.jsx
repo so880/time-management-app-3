@@ -1,11 +1,45 @@
 // アプリ本体：初期化 → 背景 → iOS風シェル → 画面ルーティング
 // 画面は iOS 風シェル（IosShell：下のタブ5つ＋その他）だけ。全画面（DaySetup/HabitLock）はそのまま。
-// 2026-11-06：従来レイアウト（サイドバー＋Dashboard）と切替設定 liquid_glass_enabled を廃止した。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api.js'
+import ConfirmHost from './components/ConfirmHost.jsx'
 import IosShell from './ios/IosShell.jsx'
+import PhoneHome from './ios/PhoneHome.jsx'
+import { PHONE_MAX_WIDTH, pickView, VIEW_KEY } from './lib/phoneView.js'
+import { useMedia } from './lib/useMedia.js'
+import { usePolling } from './lib/usePolling.js'
 import DaySetup from './views/DaySetup.jsx'
 import HabitLock from './views/HabitLock.jsx'
+
+// 本体に繋がらないときのお知らせ（どの画面でも同じものを 1 つだけ出す）
+// remote（スマホ・iPad から Tailscale 経由）のときは、PC が止まっている・Tailscale が切れている案内
+function NetBanner({ remote }) {
+  return (
+    <div className="net-banner" role="alert">
+      {remote
+        ? '⚠️ PC に接続できていません。PC が起動しているか、スマホの Tailscale がオンか確認してください（PC が止まっているときは Apps Script のスマホのページを使ってください）'
+        : '⚠️ サーバーに接続できていません。start_all.bat が動いているか確認してください（復帰すると自動で消えます）'}
+    </div>
+  )
+}
+
+// 本人が選んだ画面（スマホのホーム／PC と同じ画面）。読めない・書けないブラウザ（プライベートなど）でも動く
+function readSavedView() {
+  try { return window.localStorage.getItem(VIEW_KEY) || '' } catch { return '' }
+}
+function writeSavedView(v) {
+  try { window.localStorage.setItem(VIEW_KEY, v) } catch { /* 保存できなくても、この画面の間は切り替わる */ }
+}
+
+// スマホ・iPad から今までの画面を開いたときの小さな案内（できる操作が PC より少ないことと、スマホのホームへの切り替え）
+function RemoteNote({ onPhone }) {
+  return (
+    <div className="remote-note sft" role="note">
+      <span>スマホ・iPad からは見ることと一部の操作だけです</span>
+      <button type="button" className="sft-pill text sm" onClick={onPhone}>スマホのホーム</button>
+    </div>
+  )
+}
 
 function App() {
   const [settings, setSettings] = useState(null)
@@ -20,6 +54,10 @@ function App() {
   const [setupForced, setSetupForced] = useState(false)  // ?daysetup=1 で開いた画面を確定したら閉じる
   // 習慣の時間帯の全画面ロック（habit が入っていれば表示。30秒ごと＋操作後に再取得）
   const [habitNow, setHabitNow] = useState(null)
+  // スマホ・iPad から Tailscale 経由で開いたか（GET /api/remote/info。読めない古い本体なら PC の中として扱う）
+  const [remote, setRemote] = useState(null)
+  const [savedView, setSavedView] = useState(readSavedView)
+  const narrow = useMedia(`(max-width: ${PHONE_MAX_WIDTH - 1}px)`)
 
   // 前のトーストのタイマーは消してから出す（続けて出したとき、新しい方が早く消えないように）
   const toastTimer = useRef(null)
@@ -29,26 +67,36 @@ function App() {
     toastTimer.current = setTimeout(() => setToast(null), 2500)
   }, [])
 
-  // 小窓・iPhone・別タブからの記録を、リロードなしで画面に反映する：
-  // 30秒ごと＋ウィンドウをアクティブにしたときに state と記録を取り直す
-  // （日付が変わったら「今日の必須」入力画面が出るよう day_setup も取り直す）
+  // 初期化（init_session 相当：サーバー側で日付またぎリセットも行われる）。失敗したら理由を出す
   useEffect(() => {
-    const refresh = () => {
-      api.getState().then(setState).catch(() => {})
-      api.getLogs().then(setLogs).catch(() => {})
-      api.getDaySetup().then(setDaySetup).catch(() => {})
-      api.getCurrentHabit().then(setHabitNow).catch(() => {})
-    }
-    const id = setInterval(refresh, 30000)
-    const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
-    window.addEventListener('focus', refresh)
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      clearInterval(id)
-      window.removeEventListener('focus', refresh)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
+    Promise.all([api.getSettings(), api.getState(), api.getLogs()])
+      .then(([s, st, lg]) => {
+        setSettings(s)
+        setState(st)
+        setLogs(lg)
+      })
+      .catch((e) => setError(e.message))
+    api.getRemoteInfo().then((r) => setRemote(!!r?.remote)).catch(() => setRemote(false))
   }, [])
+
+  // 小窓・iPhone・別タブからの記録を、リロードなしで画面に反映する：
+  // すぐ1回＋30秒ごと＋ウィンドウをアクティブにしたとき・画面が見えたときに state と記録を取り直す
+  // （日付が変わったら「今日の必須」入力画面が出るよう day_setup も取り直す。読めなければ入力画面は出さずに進む）
+  usePolling(() => {
+    api.getState().then(setState).catch(() => {})
+    api.getLogs().then(setLogs).catch(() => {})
+    api.getDaySetup().then(setDaySetup).catch(() => setDaySetup((d) => d ?? { done: true }))
+    api.getCurrentHabit().then(setHabitNow).catch(() => {})
+  }, 30000, [], { refreshOn: ['focus'], onVisible: true })
+
+  // 集中モード（page=active）の間は、今日の状態を 1.5 秒ごとに読み直す：
+  // スマホの「PC の計測を止めて記録」や別のタブで終えたとき、経過時間の表示を約1秒で止めて元の画面へ戻すため
+  // （30秒ごとの読み込みだけだと、止まったあとも最大30秒数え続けていた）
+  const focusActive = state?.page === 'active'
+  usePolling((isAlive) => {
+    if (!focusActive) return
+    api.getState().then((st) => { if (isAlive()) setState(st) }).catch(() => {})
+  }, 1500, [focusActive])
 
   // API通信の生死をバナーで見えるようにする（api.js が投げるイベントを拾う）
   useEffect(() => {
@@ -66,25 +114,17 @@ function App() {
     api.getLogs().then(setLogs).catch(() => {})
   }, [])
 
-  // 初期化（init_session 相当：サーバー側で日付またぎリセットも行われる）
-  useEffect(() => {
-    Promise.all([api.getSettings(), api.getState(), api.getLogs()])
-      .then(([s, st, lg]) => {
-        setSettings(s)
-        setState(st)
-        setLogs(lg)
-      })
-      .catch((e) => setError(e.message))
-    // 「今日の必須」入力画面が必要か（取れなければ画面は出さず通常どおり進む）
-    api.getDaySetup().then(setDaySetup).catch(() => setDaySetup({ done: true }))
-    api.getCurrentHabit().then(setHabitNow).catch(() => {})
-  }, [])
-
   const refreshHabitNow = useCallback(() => {
     api.getCurrentHabit().then(setHabitNow).catch(() => {})
     api.getState().then(setState).catch(() => {})
     window.dispatchEvent(new Event('fc-todo-changed'))
   }, [])
+
+  // 小窓の計測が止まったら（規定時間で習慣が自動完了しているかもしれない）すぐ読み直す（lib/widgetStatus.js が出す）
+  useEffect(() => {
+    window.addEventListener('fc-widget-stopped', refreshHabitNow)
+    return () => window.removeEventListener('fc-widget-stopped', refreshHabitNow)
+  }, [refreshHabitNow])
 
   // 「今日を始める」を押したあと：やること系ウィジェットに再取得を促す
   const finishDaySetup = useCallback((r) => {
@@ -94,46 +134,7 @@ function App() {
     window.dispatchEvent(new Event('fc-todo-changed'))
   }, [])
 
-  // 同じアプリのタブを2枚開いてしまったら「古い方」を閉じ、新しく開いたタブを残す。
-  // （start_all.bat で開いた最新のタブが必ず使える。古いタブは案内を出して退場）
-  // ※以前は新しい方を閉じていたが、「閉じてください」表示の残骸タブまで返事をして
-  //   新しいタブを閉じ続ける不具合があったため、方式を逆にした。
-  useEffect(() => {
-    if (typeof BroadcastChannel === 'undefined') return undefined
-    const bc = new BroadcastChannel('focuscafe-tab')
-    let closed = false
-    const bootAt = Date.now()  // 自分が開いた時刻
-    const closeSelf = () => {
-      if (closed) return
-      closed = true
-      bc.close()  // 退場後は一切応答しない（残骸タブが悪さをしない）
-      window.close()  // スクリプトから開かれたタブなら閉じられる
-      // 閉じられなかった場合の案内（履歴があるタブはブラウザ仕様で閉じられない）
-      setTimeout(() => {
-        // 2026-11-02：退場したタブが裏で動き続けて重くなるのを止める。
-        // 画面を差し替えても React のタイマー（30秒ごとの再取得・1秒ごとの時計など）は生きていたため、
-        // 全タイマーを止め、以後の API 通信も api.js 側で止める（fcDead）。環境音の iframe も消える
-        window.fcDead = true
-        try { window.stop() } catch { /* 無視 */ }
-        const last = window.setTimeout(() => {}, 0)
-        for (let i = 1; i <= last; i++) { window.clearTimeout(i); window.clearInterval(i) }
-        document.body.innerHTML =
-          '<div style="display:flex;height:100vh;align-items:center;justify-content:center;' +
-          'color:#e8eaed;background:#14181f;font-size:18px;text-align:center;padding:20px">' +
-          'このアプリは新しいタブで開き直されました。<br>このタブは閉じてください。</div>'
-      }, 400)
-    }
-    bc.onmessage = (ev) => {
-      const d = ev.data
-      // 新しいタブから「引き継ぐよ」の合図。開いた時刻を比べて「古い方」が必ず退場する
-      // → 同時に2枚開いた場合でも必ず1枚だけが残る（以前の「2秒ルール」では両方残ることがあった）
-      if (d && typeof d === 'object' && d.t === 'takeover' && d.boot > bootAt) closeSelf()
-    }
-    bc.postMessage({ t: 'takeover', boot: bootAt })
-    // かなり古いバージョンのコードで開かれたままのタブを退場させる（互換用の合図）
-    bc.postMessage('alive')
-    return () => { if (!closed) bc.close() }
-  }, [])
+  // 同じブラウザでアプリを使うタブは1枚だけ：main.jsx と lib/tabGuard.js が決める（待機中のタブではこの App は動かない）
 
   // 背景の適用（components/background.py 相当）
   useEffect(() => {
@@ -142,81 +143,86 @@ function App() {
     const body = document.body
     if (mode === '黒画面') {
       body.style.backgroundImage = 'none'
-      body.style.backgroundColor = '#000000'
+      body.style.backgroundColor = 'var(--body-bg-black)'
     } else if (mode === 'アップロード画像' && settings.bg_current_file) {
       body.style.backgroundImage =
         `url('/bg/${encodeURIComponent(settings.bg_current_file)}')`
-      body.style.backgroundColor = '#0e1117'
+      body.style.backgroundColor = 'var(--body-bg-photo)'
     } else {
       body.style.backgroundImage = `url('${settings.bg_url ?? ''}')`
-      body.style.backgroundColor = '#0e1117'
+      body.style.backgroundColor = 'var(--body-bg-photo)'
     }
   }, [settings])
 
-  // リキッドグラス（=iOS風UI）のクラス（index.css の body.liquid-glass 系が使う。従来レイアウト廃止で常に付ける）
+  // テーマ（黒／白）：設定 ui_theme を html[data-theme] に（IosShell も同じことをする。スマホのホームは IosShell を通らないため）
+  const uiTheme = settings?.ui_theme
+  useEffect(() => {
+    document.documentElement.dataset.theme = uiTheme === 'light' ? 'light' : 'dark'
+  }, [uiTheme])
+
+  // リキッドグラス（=iOS風UI）のクラス（styles/base.css の body.liquid-glass 系が使う。従来レイアウト廃止で常に付ける）
   useEffect(() => {
     document.body.classList.add('liquid-glass')
   }, [])
 
   if (error) {
     return (
-      <div style={{ padding: '2rem' }}>
+      <div className="app-boot">
         <h1>☕ Focus &amp; Cafe Roulette</h1>
-        <p style={{ color: '#ff5252' }}>
+        <p className="app-boot-error">
           バックエンドに接続できません：{error}<br />
           start_all.bat を実行してください。
         </p>
       </div>
     )
   }
-  if (!settings || !state || daySetup === null) {
-    return <div style={{ padding: '2rem' }}>読み込み中…</div>
+  if (!settings || !state || daySetup === null || remote === null) {
+    return <div className="app-boot">読み込み中…</div>
+  }
+
+  const chooseView = (v) => { writeSavedView(v); setSavedView(v) }
+  const view = pickView({ remote, width: narrow ? PHONE_MAX_WIDTH - 1 : PHONE_MAX_WIDTH,
+    query: window.location.search, saved: savedView })
+  if (view === 'phone') {
+    // スマホのホーム：今日の必須の入力・習慣の全画面ロックは出さない（どちらも PC の前でする操作）
+    return (
+      <>
+        <PhoneHome showToast={showToast} onFullView={() => chooseView('full')} />
+        <ConfirmHost />
+        {toast && <div className="toast" role="status">{toast}</div>}
+        {netDown && <NetBanner remote={remote} />}
+      </>
+    )
   }
 
   // その日に初めて開いたとき：今日の必須を決めるまでアプリは使えない（空でも確定できる）
   // URL に ?daysetup=1 を付けると確定済みでももう一度この画面を開ける（見直し・やり直し用）
+  // 習慣の時間帯（未完了。着手は未完了）：全画面でロック。小窓で開始 だけできる
   const forceSetup = new URLSearchParams(window.location.search).get('daysetup') === '1'
-  if (!daySetup.done || (forceSetup && !setupForced)) {
-    return (
-      <>
-        <DaySetup key={daySetup.date} setup={daySetup} onDone={finishDaySetup} showToast={showToast} />
-        {toast && <div className="toast">{toast}</div>}
-        {netDown && (
-          <div className="net-banner">
-            ⚠️ サーバーに接続できていません。start_all.bat が動いているか確認してください
-            （復帰すると自動で消えます）
-          </div>
-        )}
-      </>
-    )
-  }
-
-  // 習慣の時間帯（未完了）：全画面でロック。完了・5分着手・小窓で開始 だけできる
-  if (habitNow?.habit) {
-    return (
-      <>
-        <HabitLock key={habitNow.habit.id} info={habitNow} onChanged={refreshHabitNow} showToast={showToast} />
-        {toast && <div className="toast">{toast}</div>}
-      </>
-    )
-  }
-
-  return (
-    <>
+  let screen
+  // スマホ・iPad からは、今日の必須の入力・習慣の全画面ロックを出さない（どちらも PC の前でする操作。本体も遠くからの書き込みを断る）
+  if (!remote && (!daySetup.done || (forceSetup && !setupForced))) {
+    screen = <DaySetup key={daySetup.date} setup={daySetup} onDone={finishDaySetup} showToast={showToast} />
+  } else if (!remote && habitNow?.habit) {
+    screen = <HabitLock key={habitNow.habit.id} info={habitNow} onChanged={refreshHabitNow} showToast={showToast} />
+  } else {
+    screen = (
       <IosShell
         settings={settings} state={state} logs={logs}
         compactMode={compactMode} setCompactMode={setCompactMode}
         onSettingsChange={setSettings} onStateChange={setState}
         onLogsChanged={reloadLogs} showToast={showToast}
       />
+    )
+  }
 
-      {toast && <div className="toast">{toast}</div>}
-      {netDown && (
-        <div className="net-banner">
-          ⚠️ サーバーに接続できていません。start_all.bat が動いているか確認してください
-          （復帰すると自動で消えます）
-        </div>
-      )}
+  return (
+    <>
+      {screen}
+      {remote && <RemoteNote onPhone={() => chooseView('phone')} />}
+      <ConfirmHost />
+      {toast && <div className="toast" role="status">{toast}</div>}
+      {netDown && <NetBanner remote={remote} />}
     </>
   )
 }
