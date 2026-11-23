@@ -1,7 +1,7 @@
 """起動・停止・ポート・プロセスの共通部品（launcher / ensure_workers / stop_guard / diag / 小窓 / ワーカーが使う）。
 
 ここに集めたもの（以前は各ファイルが別々の書き方で持っていて、判定がずれていた）:
-- 場所（ROOT・venv・logs・DB）とワーカーの一覧
+- 場所（ROOT＝アプリのフォルダ・DESKTOP_DIR＝常駐用の desktop/・venv・logs・DB）とワーカーの一覧
 - ポート：本体（既定 8000）と画面（Vite。既定 5173）。使われていれば空いている番号を自分で選び、
   選んだ番号を backend/data/runtime.json に書く。他のプログラムはここを読んで接続先を知る
 - プロセス：「Life_app のどのプロセスか」の判定と停止（他のアプリは決して止めない）
@@ -27,7 +27,9 @@ from pathlib import Path
 
 import psutil
 
-ROOT = Path(__file__).resolve().parent
+# PC に常駐するプログラム（このファイル・ワーカー・起動役・小窓）は desktop/ にある。アプリのフォルダはその1つ上
+DESKTOP_DIR = Path(__file__).resolve().parent
+ROOT = DESKTOP_DIR.parent
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_DIR = ROOT / "frontend"
 VENV_PY = BACKEND_DIR / "venv" / "Scripts" / "python.exe"
@@ -290,13 +292,28 @@ def _info(p):
         return None
 
 
+# 【移行のため・あとで外す】2026-11 のフォルダの整理で、常駐用の .py をアプリのフォルダの直下から desktop/ へ移した。
+# 取り込んだ直後は、古い場所（C:\Life_app\blocker.py など）で起動したプロセスがまだ動いている。
+# restart_all.bat（launcher restart）・stop_all.bat（stop_guard）がそれも同じワーカーとして見つけて止められるように、
+# 古い場所も「Life_app のプロセス」として見分ける。古い場所で動くプロセスが無くなったら（PC を一度再起動したあとなど）、
+# この定数を () にしてよい（古い場所の判定はここ1か所だけ）
+LEGACY_SCRIPT_DIRS = (ROOT,)
+
+
+def _script_dirs() -> tuple:
+    """常駐用の .py を探す場所（今の desktop/ と、移行のための古い場所）"""
+    return (DESKTOP_DIR,) + tuple(LEGACY_SCRIPT_DIRS)
+
+
 def _is_script(cl: str, cwd: str, script: str) -> bool:
-    """コマンドラインが ROOT のその .py を動かしているか（"blocker.py" を site_blocker.py と取り違えない）"""
-    full = str(ROOT / script).lower()
-    if full in cl:
+    """コマンドラインが desktop/ のその .py を動かしているか（"blocker.py" を site_blocker.py と取り違えない）。
+    移行のため、古い場所（LEGACY_SCRIPT_DIRS）で動いているものも同じものとして数える"""
+    dirs = _script_dirs()
+    if any(str(d / script).lower() in cl for d in dirs):
         return True
-    # 相対パスで起動された古いもの（作業フォルダが ROOT）
-    return cwd == str(ROOT).lower() and (f" {script.lower()}" in cl or f"\\{script.lower()}" in cl)
+    # 相対パスで起動されたもの（作業フォルダがその場所）
+    return (cwd in {str(d).lower() for d in dirs}
+            and (f" {script.lower()}" in cl or f"\\{script.lower()}" in cl))
 
 
 def _is_backend(cl: str, cwd: str) -> bool:
@@ -512,14 +529,14 @@ def spawn(args, cwd=None, logfile: str | None = None, env: dict | None = None) -
 
 
 def start_script(script: str, logfile: str = "workers.log") -> None:
-    """ROOT の .py を venv の pythonw で起こす（落ちたときの traceback は logfile に残る）"""
-    spawn([str(VENV_PYW), str(ROOT / script)], logfile=logfile)
+    """desktop/ の .py を venv の pythonw で起こす（落ちたときの traceback は logfile に残る）"""
+    spawn([str(VENV_PYW), str(DESKTOP_DIR / script)], logfile=logfile)
 
 
 def start_notice(logname: str = "launcher.log") -> None:
     """お知らせ（lock_notice.py）を小窓と同じ pythonw で起こす。起こせなくてもほかの起動を止めない"""
     try:
-        spawn([widget_python(), str(ROOT / NOTICE)], logfile="workers.log")
+        spawn([widget_python(), str(DESKTOP_DIR / NOTICE)], logfile="workers.log")
     except OSError as e:
         log(logname, f"{NOTICE} を起動できません: {type(e).__name__}: {e}")
 

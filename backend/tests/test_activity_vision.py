@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "desktop"))
 import activity_vision as av  # noqa: E402
 import publish  # noqa: E402
 from widget import notice  # noqa: E402
@@ -20,13 +20,13 @@ def test_models_match_recorded_hashes_and_publish_list():
     assert av.check_models() == {}
     for name, (file, folder, sha) in av.MODELS.items():
         # 公開しない（2026-11-12 依頼者の決定）。公開の確かめで止まらないよう、文字として読めないものとしては通さない
-        assert f"models/{file}" in publish.EXCLUDE_FILES
-        assert f"models/{file}" not in publish.BINARY_OK_FILES
+        assert f"desktop/models/{file}" in publish.EXCLUDE_FILES
+        assert f"desktop/models/{file}" not in publish.BINARY_OK_FILES
         assert av.ZOO_COMMIT in av.model_url(name) and folder in av.model_url(name)
-    text = (ROOT / "models" / "NOTICE-activity_models.txt").read_text(encoding="utf-8")
+    text = (ROOT / "desktop" / "models" / "NOTICE-activity_models.txt").read_text(encoding="utf-8")
     for file, _folder, sha in av.MODELS.values():
         assert file in text and sha in text
-    assert "Apache License" in (ROOT / "models" / "LICENSE-opencv_zoo_apache-2.0.txt").read_text(encoding="utf-8")
+    assert "Apache License" in (ROOT / "desktop" / "models" / "LICENSE-opencv_zoo_apache-2.0.txt").read_text(encoding="utf-8")
 
 
 def test_broken_model_is_not_used(tmp_path):

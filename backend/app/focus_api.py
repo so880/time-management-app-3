@@ -102,6 +102,8 @@ def create_log(body: schemas.LogBody, db: Session = Depends(get_db)):
         # 本体が ping で確かめられた計測時間までしか記録しない（curl などで分数だけ送る抜け道を防ぐ。widget_sessions）
         note = body.note
         allowed, intervals = widget_sessions.claim(db, end_ts)
+        # 数える分（席にいた分）は終わった時刻までの区間で調べる（本体が自動で止めた計測は、止めた理由の後の時間を入れない）
+        intervals = [(a, min(b, end_ts)) for a, b in intervals if a < end_ts]
         if minutes > allowed:
             note = (note + f"（届いた{minutes}分のうち、本体が計測を確認できた{allowed}分を記録）").strip()
             minutes = allowed

@@ -94,8 +94,8 @@ def test_unreadable_unknown_file_stops(repo):
 def test_face_model_is_allowed_only_with_the_recorded_hash(repo):
     """顔検出のモデル（文字として読めない）は、記録したハッシュと同じときだけ通す"""
     _, dst, _ = repo
-    real = (Path(__file__).resolve().parents[2] / "models" / "face_detection_yunet_2023mar.onnx").read_bytes()
-    name = "models/face_detection_yunet_2023mar.onnx"
+    real = (Path(__file__).resolve().parents[2] / "desktop" / "models" / "face_detection_yunet_2023mar.onnx").read_bytes()
+    name = "desktop/models/face_detection_yunet_2023mar.onnx"
     assert publish.scan([_put(dst, name, real)]) == []
     problems = publish.scan([_put(dst, name, real[:-1] + b"\x00")])
     assert problems and "ハッシュ" in problems[0]
@@ -154,11 +154,12 @@ def test_exclude_list_has_no_stale_entries():
 
 
 # 動かすためだけのファイル（2026-11-19 依頼者の決定：公開は「何を作ったか・どの技術か」を見せるためだけ）
-RUN_ONLY_SAMPLES = ["start_all.bat", "stop_all.bat", "restart_all.bat", "diag.py", "tailscale_serve.py",
+RUN_ONLY_SAMPLES = ["start_all.bat", "stop_all.bat", "restart_all.bat", "scripts/diag.py", "scripts/tailscale_serve.py",
+                    "scripts/publish.py", "scripts/publish.bat",
                     "scripts/setup_env.bat", "scripts/harden_files.txt", "tools/import_card_csv.py",
                     "tools/personal/x.py", "docs/REQUIREMENTS.md", "docs/PHONE.md", "docs/SETUP_GOOGLE_SYNC.md",
-                    "docs/.gitkeep", ".env.example"]
-KEEP_SAMPLES = ["README.md", "docs/DESIGN.md", "docs/SECURITY.md", "launcher.py", "appctl.py",
+                    ".env.example"]
+KEEP_SAMPLES = ["README.md", "docs/DESIGN.md", "docs/SECURITY.md", "desktop/launcher.py", "desktop/appctl.py",
                 "docs/screenshots/home.png"]
 
 
@@ -183,9 +184,11 @@ def test_real_repo_public_files_have_no_run_only_files():
     files = set(publish.public_files())
     assert not {f for f in files if f.startswith(("scripts/", "tools/"))}
     assert not files & publish.EXCLUDE_RUN_ONLY
-    for f in ("README.md", "docs/DESIGN.md", "docs/SECURITY.md", "launcher.py", "appctl.py", "ensure_workers.py",
-              "stop_guard.py", "webcam_worker.py", "backend/app/main.py", "frontend/src/App.jsx",
-              "models/face_detection_yunet_2023mar.onnx",
+    assert not {f for f in files if f.endswith(".py") and "/" not in f}   # 直下に .py は置かない（desktop/・scripts/ へ）
+    for f in ("README.md", "docs/DESIGN.md", "docs/SECURITY.md", "desktop/launcher.py", "desktop/appctl.py",
+              "desktop/ensure_workers.py", "desktop/stop_guard.py", "desktop/webcam_worker.py", "desktop/quick_widget.py",
+              "desktop/widget/app.py", "backend/app/main.py", "frontend/src/App.jsx",
+              "desktop/models/face_detection_yunet_2023mar.onnx", "desktop/models/LICENSE-face_detection_yunet.txt",
               "docs/screenshots/home.png", "docs/screenshots/today.png", "docs/screenshots/more.png"):
         assert f in files, f
 

@@ -72,7 +72,7 @@ ACTIVITY_POLL_SEC = 2.0   # 勉強ではない状態の判定の数値を取る�
 CV_THREADS = 1            # OpenCV の計算に使うスレッド数（判定のモデルが CPU を使いすぎないように）
 
 # 顔検出のモデル（OpenCV Zoo の YuNet 2023mar。MIT License：models/LICENSE-face_detection_yunet.txt）
-MODEL_FILE = appctl.ROOT / "models" / "face_detection_yunet_2023mar.onnx"
+MODEL_FILE = appctl.DESKTOP_DIR / "models" / "face_detection_yunet_2023mar.onnx"
 MODEL_URL = ("https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/"
              "models/face_detection_yunet/face_detection_yunet_2023mar.onnx")
 MODEL_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"

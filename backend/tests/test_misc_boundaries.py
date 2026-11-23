@@ -67,7 +67,7 @@ def test_stop_guard_request_unlock_uses_appctl(monkeypatch):
 @pytest.mark.parametrize("name", ["site_blocker", "lock_notice"])
 def test_ctypes_declared_only_in_winapi(name):
     from pathlib import Path
-    src = (Path(appctl.ROOT) / f"{name}.py").read_text(encoding="utf-8")
+    src = (Path(appctl.DESKTOP_DIR) / f"{name}.py").read_text(encoding="utf-8")
     assert "import ctypes" not in src and "windll" not in src
 
 

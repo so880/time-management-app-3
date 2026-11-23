@@ -1,10 +1,10 @@
-r"""起動・停止の共通部品（C:\Life_app\appctl.py）のテスト：ポートの選び方・runtime.json・プロセスの見分け方"""
+r"""起動・停止の共通部品（C:\Life_app\desktop\appctl.py）のテスト：ポートの選び方・runtime.json・プロセスの見分け方"""
 import socket
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "desktop"))
 import appctl  # noqa: E402
 
 
@@ -53,12 +53,102 @@ def test_backend_alive_rejects_other_app():
 
 
 def test_script_matching_is_exact():
-    root = str(appctl.ROOT).lower()
-    cl = rf"c:\venv\pythonw.exe {root}\site_blocker.py"
+    desk = str(appctl.DESKTOP_DIR).lower()
+    cl = rf"c:\venv\pythonw.exe {desk}\site_blocker.py"
     assert appctl._is_script(cl, "", "site_blocker.py") is True
     assert appctl._is_script(cl, "", "blocker.py") is False          # site_blocker を blocker と取り違えない
     other = r"c:\other_app\blocker.py"
     assert appctl._is_script(other, r"c:\other_app", "blocker.py") is False
+
+
+def test_places():
+    """常駐用の .py は desktop/、アプリのフォルダ（logs・backend の基準）はその1つ上"""
+    assert appctl.DESKTOP_DIR.name == "desktop"
+    assert appctl.ROOT == appctl.DESKTOP_DIR.parent
+    assert appctl.BACKEND_DIR == appctl.ROOT / "backend" and appctl.FRONTEND_DIR == appctl.ROOT / "frontend"
+    assert appctl.RUNTIME_FILE == appctl.ROOT / "backend" / "data" / "runtime.json"
+    for s in appctl.WORKERS + (appctl.WIDGET, appctl.NOTICE, "launcher.py", "ensure_workers.py", "stop_guard.py"):
+        assert (appctl.DESKTOP_DIR / s).is_file(), s
+        assert not (appctl.ROOT / s).exists(), s
+
+
+# フォルダの整理（2026-11）の前の場所・後の場所で起動したプロセスのコマンドライン（venv の pythonw と PATH の pythonw）
+def _cmdlines(script):
+    root = str(appctl.ROOT).lower()
+    desk = str(appctl.DESKTOP_DIR).lower()
+    venv = str(appctl.VENV_PYW).lower()
+    return {
+        "new": f"{venv} {desk}\\{script}",
+        "legacy": f"{venv} {root}\\{script}",
+        "new_path_python": f"pythonw {desk}\\{script}",
+        "legacy_path_python": f"pythonw {root}\\{script}",
+    }
+
+
+def test_script_matching_new_and_legacy_places():
+    """取り込み直後に古い場所で動いているワーカー・小窓も、新しい場所のものと同じとして見つける（restart で止められる）"""
+    for script in appctl.WORKERS + appctl.LOCK_WORKERS + (appctl.WIDGET, appctl.NOTICE):
+        for kind, cl in _cmdlines(script).items():
+            assert appctl._is_script(cl, "", script) is True, (kind, script)
+    # 取り違えない：古い場所でも新しい場所でも site_blocker を blocker と数えない
+    for cl in _cmdlines("site_blocker.py").values():
+        assert appctl._is_script(cl, "", "blocker.py") is False
+    # 別のフォルダ（worktree・他のアプリ）の同じ名前は数えない
+    for cl in (r"c:\venv\pythonw.exe c:\other_app\desktop\blocker.py", r"c:\venv\pythonw.exe c:\other_app\blocker.py"):
+        assert appctl._is_script(cl, "", "blocker.py") is False
+
+
+def test_script_matching_relative_start():
+    """作業フォルダがアプリのフォルダ・desktop の相対パスの起動も数える。ほかの作業フォルダなら数えない"""
+    root = str(appctl.ROOT).lower()
+    desk = str(appctl.DESKTOP_DIR).lower()
+    assert appctl._is_script("pythonw.exe blocker.py", root, "blocker.py") is True
+    assert appctl._is_script("pythonw.exe blocker.py", desk, "blocker.py") is True
+    assert appctl._is_script("pythonw.exe desktop\\blocker.py", root, "blocker.py") is True
+    assert appctl._is_script("pythonw.exe blocker.py", r"c:\other_app", "blocker.py") is False
+    assert appctl._is_script("pythonw.exe site_blocker.py", root, "blocker.py") is False
+
+
+def test_legacy_matching_can_be_switched_off(monkeypatch):
+    """古い場所の判定は LEGACY_SCRIPT_DIRS の1か所だけ（空にすれば新しい場所だけ）"""
+    monkeypatch.setattr(appctl, "LEGACY_SCRIPT_DIRS", ())
+    cls = _cmdlines("blocker.py")
+    assert appctl._is_script(cls["new"], "", "blocker.py") is True
+    assert appctl._is_script(cls["legacy"], "", "blocker.py") is False
+
+
+def test_find_sees_legacy_and_new_processes(monkeypatch):
+    """find・roots・running・stop_scripts が、古い場所と新しい場所のワーカーを両方見つける（偽のプロセス一覧で）"""
+    cls = _cmdlines("blocker.py")
+
+    class FakeProc:
+        def __init__(self, pid, cl, ppid=1):
+            self.pid, self._cl, self._ppid = pid, cl.split(" "), ppid
+
+        def cmdline(self):
+            return self._cl
+
+        def cwd(self):
+            return str(appctl.ROOT)
+
+        def ppid(self):
+            return self._ppid
+
+        def create_time(self):
+            return float(self.pid)
+
+    procs = [FakeProc(101, cls["legacy"]), FakeProc(102, cls["new"]),
+             FakeProc(103, rf"c:\venv\pythonw.exe {str(appctl.DESKTOP_DIR).lower()}\site_blocker.py")]
+    monkeypatch.setattr(appctl.psutil, "process_iter", lambda: iter(procs))
+    monkeypatch.setattr(appctl, "_self_and_parents", lambda: set())
+    found = appctl.find("script", "blocker.py")
+    assert [p.pid for p in found] == [101, 102]
+    assert [p.pid for p in appctl.roots(found)] == [101, 102]
+    assert appctl.running("blocker.py") is True
+    stopped = []
+    monkeypatch.setattr(appctl, "terminate", lambda ps, logname, label: stopped.extend(p.pid for p in ps))
+    appctl.stop_scripts(appctl.LOCK_WORKERS)
+    assert sorted(stopped) == [101, 102, 103]
 
 
 def test_backend_and_frontend_matching_only_ours():

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "desktop"))
 from widget import auto, session, state  # noqa: E402
 
 
@@ -89,7 +89,16 @@ def test_command_inbox_auto_start_and_restart():
     assert box.decide({"id": 3, "start": "SPI", "replace_auto": True}, running=True, awaiting=False) == ("restart", "SPI")
     # ふつうの開始は、計測中なら何もしない（今までどおり）
     assert box.decide({"id": 4, "start": "SPI"}, running=True, awaiting=False) is None
-    assert box.decide({"id": 5, "stop": True, "auto_stop": "auto-1"}, running=True, awaiting=False) == ("stop",)
+    assert box.decide({"id": 5, "stop": True, "auto_stop": "auto-1"}, running=True, awaiting=False,
+                      auto="auto-1") == ("stop",)
+
+
+def test_auto_stop_carries_note_from_backend():
+    """本体が自動の計測を止めたときの文（保留を作ったか・作らなかった理由）を小窓に渡す"""
+    box = session.CommandInbox()
+    note = "自動の計測を止めました（席を離れた）。3分で5分未満なので、数えません"
+    assert box.decide({"id": 1, "stop": True, "auto_stop": "auto-1", "auto_note": note}, running=True,
+                      awaiting=False, auto="auto-1") == ("auto_stop", note)
 
 
 def test_auto_inbox_order_snooze_and_rev():

@@ -279,6 +279,10 @@ AUTOTIMER_PHONE_STOP_MIN = 2       # スマホの判定の分がこの分数続�
 AUTOTIMER_DECIDE_DELAY_SEC = 20    # 分が終わってからこの秒数たったら、その分の判定を使う（サンプルは10秒ごとにまとめて届く）
 AUTOTIMER_PC_REPORT_SEC = 10       # pc_tracker が PC の様子（ゲーム・動画サイト）を送る間隔
 AUTOTIMER_PC_STALE_SEC = 60        # PC の様子がこれ以上届かなければ「分からない」＝自動では始めない・自動の計測は止める
+# PC の様子を本体のメモリに残す長さ。自動の計測の始めまでさかのぼって「ゲーム・動画サイトが無かった」ことを確かめるので、
+# 自動の計測の最長（記録の上限 sessions.MAX_LOG_MINUTES＝8時間）に余裕10分を足す（10秒ごとで約2,900件・1MB 未満）。
+# 40分だった間は、40分を超えた自動の計測が「分からない」として 0分で捨てられていた（2026-11-22）
+AUTOTIMER_PC_KEEP_SEC = (8 * 60 + 10) * 60
 AUTOTIMER_START_CONFIRM_SEC = 90   # 始める指示を出してから、小窓が「自動で計測中」と知らせるまで待つ長さ（来なければ取りやめ）
 AUTOTIMER_MIN_PENDING_MIN = 5      # これより短い自動の計測は、確認を出さずに捨てる（数えない）
 AUTOTIMER_COOLDOWN_MIN = 20        # 自動の計測を本人が手で止めたあと、自動では始めない長さ

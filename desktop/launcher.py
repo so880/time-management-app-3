@@ -14,7 +14,7 @@
   - 制限が始まる前のお知らせ lock_notice.py（表示だけ。小窓と同じ pythonw）
   - 本体   python -m fastapi run（自動再読み込みなし・127.0.0.1 のみ） → logs/backend.log
   - 画面   npm run dev（Vite。本体へは Vite の proxy で中継）            → logs/frontend.log
-  - 見守りタスク「FocusCafe Guard」（appctl.GUARD_TASK）が無ければ登録
+  - 見守りタスク「FocusCafe Guard」（appctl.GUARD_TASK）が無い・登録されたコマンドが今の場所（desktop/ensure_workers.py）と違えば登録
 知らない引数で呼ばれたら、何もせずにログに残して終わる。
 
 ポート：本体は 8000、画面は 5173 を使う。他のアプリが使っていれば空いている番号を自分で選び、
@@ -52,7 +52,7 @@ def ensure_widget(restart: bool = False) -> None:
     if restart:
         appctl.stop_scripts((appctl.WIDGET,), LOGNAME)   # 計測中でも状態ファイルから続きを再開する
     if not appctl.running(appctl.WIDGET):
-        appctl.spawn([appctl.widget_python(), str(appctl.ROOT / appctl.WIDGET)], logfile="widget.log")
+        appctl.spawn([appctl.widget_python(), str(appctl.DESKTOP_DIR / appctl.WIDGET)], logfile="widget.log")
         log("小窓を起動しました")
 
 
@@ -125,22 +125,56 @@ def ensure_remote_serve() -> None:
         + ("" if ok else f"：{out[:200]}"))
 
 
-def ensure_guard_task() -> None:
-    """見守りタスク（1分ごとに ensure_workers.py）が無い・古い形式なら登録し直す"""
-    try:
-        q = subprocess.run(["schtasks", "/Query", "/TN", appctl.GUARD_TASK, "/V", "/FO", "LIST"],
-                           capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL,
-                           creationflags=appctl.NO_WINDOW)
-        if q.returncode == 0 and "ensure_workers.bat" not in (q.stdout or ""):
-            return
-        tr = f'"{appctl.VENV_PYW}" "{appctl.ROOT / "ensure_workers.py"}"'
-        # ONLOGON のタスクは管理者権限が要るので harden_install.bat に任せる（1分ごとのタスクで十分）
-        subprocess.run(["schtasks", "/Delete", "/TN", appctl.GUARD_TASK, "/F"],
-                       capture_output=True, stdin=subprocess.DEVNULL, creationflags=appctl.NO_WINDOW)
-        subprocess.run(["schtasks", "/Create", "/TN", appctl.GUARD_TASK, "/SC", "MINUTE", "/MO", "1",
-                        "/TR", tr, "/F"], capture_output=True, stdin=subprocess.DEVNULL,
+def _schtasks(args: list[str]) -> tuple[int, str]:
+    """schtasks を窓を出さずに実行して (終了コード, 出力)。窓のない起動では日本語の表示（cp932）になり、
+    PYTHONUTF8 の有無で既定の読み方が変わるので、UTF-8 → cp932 の順に自分で読む（diag.run と同じ）"""
+    r = subprocess.run(["schtasks", *args], capture_output=True, stdin=subprocess.DEVNULL,
                        creationflags=appctl.NO_WINDOW)
-        log("見守りタスクを登録しました")
+    raw = (r.stdout or b"") + (r.stderr or b"")
+    for enc in ("utf-8", "cp932"):
+        try:
+            return r.returncode, raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return r.returncode, raw.decode("utf-8", "replace")
+
+
+def _runs_as_system(query_out: str) -> bool:
+    """schtasks /Query /V /FO LIST の出力で、タスクが SYSTEM として動くか（英語・日本語の表示のどちらでも）"""
+    for line in query_out.splitlines():
+        label, _, value = line.partition(":")
+        if label.strip() in ("Run As User", "ユーザーとして実行") and "SYSTEM" in value.upper():
+            return True
+    return False
+
+
+def guard_task_command() -> str:
+    """見守りタスクに登録するコマンド（venv の pythonw で desktop\\ensure_workers.py）"""
+    return f'"{appctl.VENV_PYW}" "{appctl.DESKTOP_DIR / "ensure_workers.py"}"'
+
+
+def ensure_guard_task() -> None:
+    """見守りタスク（1分ごとに ensure_workers.py）が無い、または登録されているコマンドが今の場所の
+    ensure_workers.py でなければ（古い ensure_workers.bat・フォルダの整理の前の C:\\Life_app\\ensure_workers.py など）登録し直す。
+    登録の内容（今のユーザー・1分ごと）は scripts\\install_guard_task.bat と同じ"""
+    script = str(appctl.DESKTOP_DIR / "ensure_workers.py").lower()
+    try:
+        rc, out = _schtasks(["/Query", "/TN", appctl.GUARD_TASK, "/V", "/FO", "LIST"])
+        if rc == 0 and script in out.lower():
+            return
+        if rc == 0 and _runs_as_system(out):
+            # 強化設定（harden_install.bat）の SYSTEM のタスクを、通常の権限のタスクで置き換えない（制限を弱めない）
+            log("⚠ 見守りタスク（SYSTEM）のコマンドが今の場所と違います。管理者で scripts\\harden_install.bat を"
+                "実行し直してください（ここでは置き換えません）")
+            return
+        # /F：同じ名前のタスクがあれば置き換える（先に消さない：登録に失敗したときにタスクが無くならないように）
+        # ONLOGON のタスクは管理者権限が要るので harden_install.bat に任せる（1分ごとのタスクで十分）
+        rc, out = _schtasks(["/Create", "/TN", appctl.GUARD_TASK, "/SC", "MINUTE", "/MO", "1",
+                             "/TR", guard_task_command(), "/F"])
+        if rc == 0:
+            log(f"見守りタスクを登録しました: {guard_task_command()}")
+        else:
+            log(f"⚠ 見守りタスクを登録できません（終了コード {rc}）: {out.strip()[:200]}")
     except (OSError, subprocess.SubprocessError) as e:
         log(f"見守りタスクの確認・登録に失敗: {type(e).__name__}: {e}")
 

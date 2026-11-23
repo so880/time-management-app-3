@@ -15,13 +15,14 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_FILE = DATA_DIR / "focus_cafe.db"
 ROOT_DIR = _BASE_DIR.parent                         # アプリのフォルダ（C:\Life_app）
 LOG_DIR = ROOT_DIR / "logs"                         # ログ・ワーカーとのやり取りのファイル（ワーカー側は appctl.LOGS）
+DESKTOP_DIR = ROOT_DIR / "desktop"                  # PC に常駐するプログラム（ワーカー・起動役・小窓。appctl.DESKTOP_DIR）
 
 
 @functools.cache
 def appctl() -> types.ModuleType:
-    """起動役の共通部品 appctl.py（アプリのフォルダにある）を、import の検索パスを変えずに読み込む。
+    """起動役の共通部品 appctl.py（desktop/ にある）を、import の検索パスを変えずに読み込む。
     小窓の起動に使う Python（widget_python）など、ワーカーと本体で同じものを使うとき"""
-    spec = importlib.util.spec_from_file_location("appctl", ROOT_DIR / "appctl.py")
+    spec = importlib.util.spec_from_file_location("appctl", DESKTOP_DIR / "appctl.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

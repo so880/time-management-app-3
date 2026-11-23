@@ -33,10 +33,11 @@ logger = logging.getLogger(__name__)
 WIDGET_ALIVE_SEC = 60     # 最後の ping からこれ以内なら小窓は動いている
 WIDGET_COMMAND_TTL = 90   # アプリからの指示の有効期限（秒）
 STALE_WINDOW_SEC = 300   # これ以内に作られた古い状態は、新しい状態を上書きしない
-WIDGET_SCRIPT = config.ROOT_DIR / "quick_widget.py"
+WIDGET_SCRIPT = config.DESKTOP_DIR / "quick_widget.py"
 # 指示の番号。本体を再起動しても前の番号と重ならないよう、起動した時刻（ミリ秒）から数える
 _COMMAND_IDS = itertools.count(int(time.time() * 1000))
-_NO_COMMAND = {"id": 0, "start": "", "stop": False, "at": 0.0, "auto": None, "auto_stop": "", "replace_auto": False}
+_NO_COMMAND = {"id": 0, "start": "", "stop": False, "at": 0.0, "auto": None, "auto_stop": "", "replace_auto": False,
+               "record_reason": "", "cut_at": None, "auto_note": ""}
 AUTO_FEATURE = "auto"   # 小窓が ping の features で知らせる「自動の計測を扱える」印（古い小窓には自動で始める指示を出さない）
 
 
@@ -151,10 +152,18 @@ class WidgetState:
                     out["auto"] = dict(c["auto"])
                 if self.running:
                     out["replace_auto"] = True
-            if c["stop"] and self.running:
+            # 自動の計測を止める指示（auto_stop）は、その番号の自動の計測にだけ渡す（手のタイマーを止めない）
+            if c["stop"] and self.running and (not c.get("auto_stop") or c["auto_stop"] == self.auto_id):
                 out["stop"] = True
                 if c.get("auto_stop"):
                     out["auto_stop"] = c["auto_stop"]
+                    if c.get("auto_note"):
+                        out["auto_note"] = c["auto_note"]   # 保留を作ったか（答えてください）・作らなかった理由
+                # 本体が自動で止める手のタイマー：小窓は尋ねずに cut_at（無ければ止めた時刻）までの分を記録する
+                if c.get("record_reason"):
+                    out["record_reason"] = c["record_reason"]
+                    if c.get("cut_at") is not None:
+                        out["cut_at"] = c["cut_at"]
             if not out or ack is None:
                 self._command = dict(_NO_COMMAND)
             else:
@@ -167,7 +176,9 @@ class WidgetState:
             now = clock.timestamp()
             self._command = {"id": next(_COMMAND_IDS), "start": kw.get("start") or "",
                              "stop": bool(kw.get("stop")), "at": now, "auto": kw.get("auto"),
-                             "auto_stop": kw.get("auto_stop") or "", "replace_auto": bool(kw.get("replace_auto"))}
+                             "auto_stop": kw.get("auto_stop") or "", "replace_auto": bool(kw.get("replace_auto")),
+                             "record_reason": kw.get("record_reason") or "", "cut_at": kw.get("cut_at"),
+                             "auto_note": kw.get("auto_note") or ""}
             if kw.get("stop"):
                 self.stop_requested_at = now
             if kw.get("start"):
@@ -243,7 +254,8 @@ def _timer_view(db: Session, now_ts: float) -> autotimer.TimerView:
 
 def autotimer_tick(now_ts: float | None = None) -> list[dict]:
     """自動のタイマーの判断を1回する（main が約5秒ごとに呼ぶ）。始める・止めるは小窓への指示（/api/widget/command）で伝える。
-    手のタイマーをゲームで止めるときは、ふつうの止め方（小窓は今までどおり記録する）"""
+    手のタイマーをゲームで止めるときは、止めた理由と区切りの時刻（cut_at）を付ける：小窓は尋ねずに、
+    cut_at までの分を手で止めたときと同じ道（POST /api/logs）で記録する"""
     now_ts = clock.timestamp() if now_ts is None else now_ts
     try:
         with SessionLocal() as db:
@@ -256,10 +268,11 @@ def autotimer_tick(now_ts: float | None = None) -> list[dict]:
         if a["do"] == "start":
             widget.set_command(start=autotimer.TASK_LABEL, auto={"id": a["id"], "started_at": a["started_at"]})
         elif a["do"] == "stop_auto":
-            widget.set_command(stop=True, auto_stop=a["id"])
+            widget.set_command(stop=True, auto_stop=a["id"], auto_note=a.get("note", ""))
         elif a["do"] == "stop_manual":
-            logger.info("ゲームを開いたので、小窓のタイマーを止めます（ここまでの分は記録します）")
-            widget.set_command(stop=True)
+            logger.info("ゲームを開いたので、小窓のタイマーを止めます（ゲームを開く前までの分を尋ねずに記録します）")
+            widget.set_command(stop=True, record_reason=autotimer.REASONS.get(a["reason"], a["reason"]),
+                               cut_at=a.get("cut_at"))
         elif a["do"] == "stop_focus":
             logger.info("ゲームを開いたので、アプリの集中モードを終えます（ここまでの分は記録します）")
             _finish_focus("🎮 ゲームを開いたため終了")
@@ -370,12 +383,13 @@ def widget_command(ack: int | None = None):
     """小窓が1秒ごとに見に来る、アプリ・スマホからの指示 {id, start?: タスク名, stop?: true}。
     DB には触れない軽い受け口。ack（小窓が受け取った最後の番号）が来るまで同じ指示を渡す（WidgetState.take_command）。
     勉強ではない状態の判定のお知らせ（services/activity.widget_notice）があれば activity に付ける：
-    記録だけ＝「合っていましたか」を聞く、本番＝全画面の表示。本番のときは、ふつうの止め方（stop の指示）で1回だけ止める"""
+    記録だけ＝「合っていましたか」を聞く、本番＝全画面の表示。本番のときは stop の指示で1回だけ止める
+    （手のタイマーは尋ねずに、止めた時刻までの分を記録する。判定した分は X なので数える分には入らない）"""
     notice = activity.widget_notice()
     if notice and _auto_notice(notice["id"]):
         notice = None   # 自動の計測の間の判定：全画面・質問は出さない（自動のタイマーが静かに止めて確認する）
     if notice and notice["block"] and widget.measuring() and activity.claim_stop(notice["id"]):
-        widget.set_command(stop=True)
+        widget.set_command(stop=True, record_reason=f"勉強ではない状態（{notice['kind_label']}）と判定した")
     out = widget.take_command(ack=ack)
     if notice:
         out["activity"] = notice

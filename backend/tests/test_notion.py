@@ -536,8 +536,8 @@ def test_notion_never_feeds_exemptions_or_gate(db, monkeypatch):
 def test_restriction_code_does_not_read_notion():
     root = Path(__file__).resolve().parents[2]
     for f in ("backend/app/gate_api.py", "backend/app/policy.py", "backend/app/exemption_api.py",
-              "backend/app/presence_api.py", "backend/app/logic.py", "blocker.py", "site_blocker.py",
-              "stop_guard.py", "lock_notice.py", "appctl.py"):
+              "backend/app/presence_api.py", "backend/app/logic.py", "desktop/blocker.py", "desktop/site_blocker.py",
+              "desktop/stop_guard.py", "desktop/lock_notice.py", "desktop/appctl.py"):
         text = (root / f).read_text(encoding="utf-8").lower()
         assert "notion" not in text, f
 

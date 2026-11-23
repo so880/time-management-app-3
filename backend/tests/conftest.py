@@ -20,8 +20,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.append(str(ROOT))   # ワーカー（blocker.py など）と appctl.py をテストから読むため
+DESKTOP = ROOT / "desktop"   # 常駐用（blocker.py・appctl.py・widget/ など）
+SCRIPTS = ROOT / "scripts"   # 準備・運用（publish.py・diag.py）
+for _d in (DESKTOP, SCRIPTS):
+    if str(_d) not in sys.path:
+        sys.path.append(str(_d))   # ワーカー・appctl.py・publish.py をテストから読むため
 
 from app import clock, config, models, policy, presence_api, widget_api, widget_sessions, worker_secret  # noqa: E402
 from app.services import activity, exemptions, presence

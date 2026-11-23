@@ -9,7 +9,9 @@
 - 自動で止める：席を離れた（席にいない分が AUTOTIMER_AWAY_STOP_MIN 分続いた）・スマホの判定が
   AUTOTIMER_PHONE_STOP_MIN 分続いた・深くもたれた姿勢と判定された・ゲームを開いた・動画サイトを開いた・PC の様子が分からない。
   区間は集中が切れ始めた時刻まで（スマホ・離席の分、ゲーム・動画サイトを開いた後は入れない）
-- 手のタイマー（小窓・アプリの集中モード）は、ゲームを開いたら止める（ここまでの分は今までどおり記録）。動画サイトでは止めない
+- 手のタイマー（小窓・アプリの集中モード）は、ゲームを開いたら止める。動画サイトでは止めない。
+  止めた手のタイマーは尋ねずに、最後に「ゲームなし」と分かった時刻（cut_at）までの分を記録する
+  （小窓は項目を選んでいればその項目、選んでいなければ「勉強」。2026-11-22 依頼者の希望）
 - 止めた自動の計測は「保留」：本人が「何をしていましたか」に答えるまで何にも数えない（解放の判定にも入らない）。
   勉強 → 今日の勉強時間（ゲームの勉強目標）に数える／習慣 → その習慣の時間として数える（手のタイマーと同じ数え方）／
   いいえ・その日のうちに答えなかった分 → 数えない。数えるのは答えた日の 0 時以降で、カメラで席にいた分
@@ -26,6 +28,7 @@
 メモリ（_lock で守る。本体を再起動すると消える）
   PC の様子（pc_tracker が約10秒ごとに送る）・手のタイマーをゲームで止めた印・手で止めたあとの待ち時間
 """
+import logging
 import threading
 from collections import deque
 from dataclasses import dataclass
@@ -37,6 +40,8 @@ from sqlalchemy.orm import Session
 from .. import clock, crud, models, policy, sessions, widget_sessions
 from . import activity, gate, presence, quota
 
+logger = logging.getLogger(__name__)
+
 KEY_ENABLED = "autotimer_enabled"
 KEY_SESSION = "autotimer_session"
 KEY_PENDING = "autotimer_pending"
@@ -46,7 +51,6 @@ TASK_LABEL = "自動で計測中"          # 小窓に出す名前（記録の�
 STUDY_CONTENT = "勉強（自動で計測）"  # 「勉強」と答えたときの記録の内容
 CATEGORY = "勉強"
 WIDGET_GRACE_SEC = 60     # 本体の起動直後、小窓が知らせてくるまで待つ長さ（その間は「小窓が閉じた」で止めない）
-PC_KEEP_SEC = 40 * 60     # PC の様子をメモリに残す長さ
 ALIVE_SAVE_SEC = 60       # 自動の計測の「最後に小窓が動いていた時刻」を保存する間隔
 RESEND_STOP_SEC = 10      # 終わった自動の計測を小窓がまだ続けているとき、止める指示を出し直す間隔
 
@@ -150,7 +154,7 @@ def note_pc(game: bool, video: bool, game_name: str = "", now_ts: float | None =
     now_ts = clock.timestamp() if now_ts is None else now_ts
     with _lock:
         _pc.append((now_ts, bool(game), bool(video), str(game_name or "")[:60]))
-        while _pc and _pc[0][0] < now_ts - PC_KEEP_SEC:
+        while _pc and _pc[0][0] < now_ts - policy.AUTOTIMER_PC_KEEP_SEC:
             _pc.popleft()
 
 
@@ -203,6 +207,28 @@ def _pc_stop(start: float, now_ts: float) -> tuple[float, str] | None:
     if now_ts - last_ok > stale:
         return max(start, last_ok), "pc_unknown"
     return None
+
+
+def _game_cut(started_at: float | None, now_ts: float) -> float:
+    """手のタイマーをゲームで止めるときの区切り（ここまでを記録する）。
+    今のゲームの続きを見た最初の時刻の前で、最後に「ゲームなし」と分かった時刻（開いたのはその後のどこか。数えない側に倒す）。
+    その時刻が無い・AUTOTIMER_PC_STALE_SEC より前なら、最初にゲームを見た時刻の AUTOTIMER_PC_STALE_SEC 前。
+    始めた時刻より前にはしない"""
+    stale = policy.AUTOTIMER_PC_STALE_SEC
+    first_game = now_ts
+    last_ok = None
+    for r in reversed(_pc):
+        if r[0] > now_ts:
+            continue
+        if r[1]:
+            first_game = r[0]
+            continue
+        last_ok = r[0]
+        break
+    cut = last_ok if last_ok is not None and first_game - last_ok <= stale else first_game - stale
+    if started_at is not None:
+        cut = max(float(started_at), cut)
+    return min(cut, now_ts)
 
 
 def pc_info(now_ts: float | None = None) -> dict:
@@ -312,18 +338,31 @@ def _expire(today: str, now_ts: float) -> bool:
     return changed
 
 
-def _finish(db: Session, end: float, reason: str, now_ts: float) -> dict | None:
-    """いまの自動の計測を end で終える。AUTOTIMER_MIN_PENDING_MIN 分以上なら保留に足す（保存は呼び出し側の commit）"""
+def _log(now_ts: float, text: str, *args) -> None:
+    """止めた理由・始めた時刻・保留を作ったか捨てたかを backend.log に1行で残す（warning の水準。backend.log の行には
+    時刻が付かないので、本体の時計の時刻を文に入れる）。画像・タイトル・個人の内容は書かない"""
+    logger.warning("自動のタイマー %s " + text, datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S"), *args)
+
+
+def _finish(db: Session, end: float, reason: str, now_ts: float) -> tuple[dict | None, str]:
+    """いまの自動の計測を end で終える。AUTOTIMER_MIN_PENDING_MIN 分以上なら保留に足す（保存は呼び出し側の commit）。
+    (保留 or None, 小窓に出す文) を返す。文は、保留を作ったなら「答えてください」、作らなかったならその理由"""
     sess = _mem["session"]
     if sess is None:
-        return None
+        return None, ""
     start = float(sess["start"])
     end = max(start, min(float(end), now_ts))
     minutes = int((end - start) // 60)
+    label = REASONS.get(reason, reason)
     item = None
-    if sess.get("state") == "running" and minutes >= policy.AUTOTIMER_MIN_PENDING_MIN:
+    if sess.get("state") != "running":
+        why = "小窓が計測を始めていなかったので"
+    elif minutes < policy.AUTOTIMER_MIN_PENDING_MIN:
+        why = f"{minutes}分で{policy.AUTOTIMER_MIN_PENDING_MIN}分未満なので"
+    else:
+        why = ""
         item = {"id": sess["id"], "start": start, "end": end, "day": datetime.fromtimestamp(end).date().isoformat(),
-                "minutes": minutes, "reason": reason, "reason_label": REASONS.get(reason, reason),
+                "minutes": minutes, "reason": reason, "reason_label": label,
                 "status": "pending", "created_at": now_ts}
         _mem["pending"].append(item)
     _mem["session"] = None
@@ -332,7 +371,13 @@ def _finish(db: Session, end: float, reason: str, now_ts: float) -> dict | None:
         _mem["cooldown_until"] = now_ts + policy.AUTOTIMER_COOLDOWN_MIN * 60
     _save_session(db)
     _save_pending(db)
-    return item
+    if item is not None:
+        _log(now_ts, "止めました：%s（%s〜%s・%d分）→ 保留を作りました（番号 %s）", label, _hm(start), _hm(end), minutes,
+             sess["id"])
+        return item, f"自動の計測を止めました（{label}）。何をしていたか答えてください"
+    _log(now_ts, "止めました：%s（%s〜%s・%d分）→ 保留にせず捨てました：%s（番号 %s）", label, _hm(start), _hm(end),
+         minutes, why, sess["id"])
+    return None, f"自動の計測を止めました（{label}）。{why}、数えません"
 
 
 def covers(ts: float) -> bool:
@@ -352,7 +397,8 @@ def _set_status(state: str, text: str, now_ts: float, **extra) -> None:
 
 def tick(db: Session, view: TimerView, now_ts: float | None = None) -> list[dict]:
     """始める・止めるを判断する。戻り値＝してほしいこと（widget_api が小窓・アプリに伝える）：
-    {"do": "start", "id", "started_at"}／{"do": "stop_auto", "id"}／{"do": "stop_manual", "reason"}／
+    {"do": "start", "id", "started_at"}／{"do": "stop_auto", "id", "note"（小窓に出す文）}／
+    {"do": "stop_manual", "reason", "cut_at"}／
     {"do": "stop_focus", "reason"}。commit は呼び出し側"""
     now_ts = clock.timestamp() if now_ts is None else now_ts
     settings = crud.get_all_settings(db)
@@ -366,12 +412,15 @@ def tick(db: Session, view: TimerView, now_ts: float | None = None) -> list[dict
         latest = _pc_latest(now_ts)
         game_now = latest is not None and latest[1]
 
-        # 手のタイマーは、ゲームを開いたら止める（ここまでの分は今までどおり記録。動画サイトでは止めない）
+        # 手のタイマーは、ゲームを開いたら止める（尋ねずに、ゲームを開く前までの分を記録する。動画サイトでは止めない）
         if game_now and view.alive and view.running and not view.auto_id:
             key = view.started_at
             if _mem["manual_stopped_for"] != key:
                 _mem["manual_stopped_for"] = key
-                acts.append({"do": "stop_manual", "reason": "game"})
+                cut = _game_cut(view.started_at, now_ts)
+                acts.append({"do": "stop_manual", "reason": "game", "cut_at": cut})
+                _log(now_ts, "ゲームを開いたので手のタイマーを止めます（%s〜%s を尋ねずに記録）",
+                     _hm(view.started_at) if view.started_at else "?", _hm(cut))
         if game_now and view.focus_started_at:
             if _mem["focus_stopped_for"] != view.focus_started_at:
                 _mem["focus_stopped_for"] = view.focus_started_at
@@ -383,7 +432,9 @@ def tick(db: Session, view: TimerView, now_ts: float | None = None) -> list[dict
             # 終わった自動の計測を小窓がまだ続けている（本体の再起動・指示が届かなかった）：止める（記録はしない）
             if now_ts - _mem["stop_sent_at"] >= RESEND_STOP_SEC:
                 _mem["stop_sent_at"] = now_ts
-                acts.append({"do": "stop_auto", "id": view.auto_id})
+                note = "自動の計測を止めました（本体ではすでに終わっていました）"
+                acts.append({"do": "stop_auto", "id": view.auto_id, "note": note})
+                _log(now_ts, "終わった自動の計測を小窓が続けているので、止める指示を出しました（番号 %s）", view.auto_id)
         if _mem["session"] is None and not any(a["do"] == "stop_auto" for a in acts):
             act = _maybe_start(db, view, settings, on, now_ts)
             if act:
@@ -404,10 +455,13 @@ def _tick_session(db: Session, view: TimerView, settings: dict, on: bool, now_ts
             sess["state"] = "running"
             sess["alive_at"] = now_ts
             _save_session(db)
+            _log(now_ts, "小窓が計測を始めました（%s から・番号 %s）", _hm(start), sid)
         elif now_ts - float(sess.get("sent_at") or 0) > policy.AUTOTIMER_START_CONFIRM_SEC:
             _mem["session"] = None   # 小窓が始めなかった（何も数えない・確認も出さない）
             _save_session(db)
             _set_status("idle", "小窓が自動の計測を始めませんでした", now_ts)
+            _log(now_ts, "小窓が%d秒たっても計測を始めなかったので取りやめました（番号 %s）",
+                 policy.AUTOTIMER_START_CONFIRM_SEC, sid)
             return []
         else:
             _set_status("starting", "自動の計測を始めています", now_ts, since=start)
@@ -448,13 +502,11 @@ def _tick_session(db: Session, view: TimerView, settings: dict, on: bool, now_ts
         _set_status("running", f"{_hm(start)} から自動で計測中", now_ts, since=start)
         return []
     end, reason = min(cands, key=lambda c: c[0])
-    item = _finish(db, end, reason, now_ts)
-    label = REASONS.get(reason, reason)
-    _set_status("idle", f"止めました（{label}）" + ("：何をしていたか答えてください" if item else "：短いので数えません"),
-                now_ts)
+    _item, note = _finish(db, end, reason, now_ts)
+    _set_status("idle", note, now_ts)
     if mine:
         _mem["stop_sent_at"] = now_ts
-        return [{"do": "stop_auto", "id": sid}]
+        return [{"do": "stop_auto", "id": sid, "note": note}]
     return []
 
 
@@ -501,6 +553,7 @@ def _maybe_start(db: Session, view: TimerView, settings: dict, on: bool, now_ts:
     _mem["session"] = {"id": sid, "start": w0, "state": "starting", "sent_at": now_ts, "alive_at": now_ts}
     _save_session(db)
     _set_status("starting", "自動の計測を始めています", now_ts, since=w0)
+    _log(now_ts, "始める指示を出しました（%s から・番号 %s）", _hm(w0), sid)
     return {"do": "start", "id": sid, "started_at": w0}
 
 

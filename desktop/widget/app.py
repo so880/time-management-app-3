@@ -26,8 +26,8 @@ from .geometry import DOCK_SHAPE, FACE_PAD, FACE_RADIUS, FACE_SIZE, SHAPE_DEFAUL
 from .notice import NoticeInbox
 from .notice_ui import AskBubble, BlockOverlay
 from .picker import NOTHING, TaskPicker
-from .session import (CommandInbox, TimerSession, presence_mode_text, record_message, record_payload,
-                      recorded_minutes, should_retry)
+from .session import (CommandInbox, TimerSession, forced_message, presence_mode_text, record_message,
+                      record_payload, recorded_minutes, should_retry)
 from .shapes import FACE_IN_MS, FACE_RUN_MS, MORPH_MS, MORPH_OVERSHOOT, MORPH_SLACK, STRIP_STATUS_SEC, face_layout
 from .state import DOCKS, MINI_STYLES, PREF_DOCK, PREF_MINI, PREF_SCREEN
 from .style import WIDGET_QSS, grab_clear, make_anim, restart_anim, text_width, ui_font
@@ -261,11 +261,16 @@ class QuickWidget(QWidget):
             self._handle_notice(reply.get("activity"))
             if self._auto.rev_changed(reply.get("auto_rev")):
                 self._load_auto_pending()   # 自動の計測の保留が変わった
-        action = self._inbox.decide(reply, self.session.running, self.session.awaiting is not None)
+        action = self._inbox.decide(reply, self.session.running, self.session.awaiting is not None,
+                                    auto=self.session.auto)
         if action is None:
             return
         if action[0] == "stop":
             self.stop(remote=True)
+        elif action[0] == "forced_stop":
+            self.stop(remote=True, forced=action[1])
+        elif action[0] == "auto_stop":
+            self.stop(remote=True, auto_note=action[1])
         elif action[0] == "auto_start":
             self._start_auto(action[2])
         elif action[0] == "restart":
@@ -676,10 +681,12 @@ class QuickWidget(QWidget):
         self._schedule_tick()
         self._push_state()  # 開始を即座にアプリへ知らせる（started_at つき）
 
-    def stop(self, remote=False):
+    def stop(self, remote=False, forced=None, auto_note=""):
         """終了。アプリへはすぐ知らせ、それから記録する（「何をやった？」を選ぶ間もアプリは止まった表示になる）。
-        remote=True（アプリ・スマホからの指示）のときは、選ぶ板を出してもほかのアプリの入力を奪わない"""
-        outcome = self.session.stop()
+        remote=True（アプリ・スマホからの指示）のときは、選ぶ板を出してもほかのアプリの入力を奪わない。
+        forced（本体が自動で止めた手のタイマー {"reason", "cut_at"}）のときは尋ねずに、区切りまでの分を記録する。
+        auto_note（本体が自動の計測を止めたときの文：保留を作ったか・作らなかった理由）は、自動の計測を止めたときに出す"""
+        outcome = self.session.stop_forced(forced.get("cut_at")) if forced else self.session.stop()
         if outcome is None:
             return
         self._timer.stop()
@@ -689,10 +696,15 @@ class QuickWidget(QWidget):
         self.card.set_running(False)
         self._animate_run(0.0)
         if outcome[0] == "auto":
-            # 自動の計測：小窓では記録しない。本体が保留にして、吹き出しで「何をしていましたか」を聞く
-            self._set_status("自動の計測を止めました。何をしていたか答えてください")
+            # 自動の計測：小窓では記録しない。保留にしたかは本体が決める（保留があれば吹き出しで「何をしていましたか」を聞く）。
+            # 本体が止めたときは、保留を作ったか・作らなかった理由の文が届く。手で止めたときは、保留ができたら吹き出しが出る
+            self._set_status(auto_note or "自動の計測を止めました")
             self._reset_after_stop()
             self._load_auto_pending()
+            return
+        if outcome[0] == "empty":
+            self._set_status(f"{forced['reason']}ので止めました（記録する時間はありません）")
+            self._reset_after_stop()
             return
         if outcome[0] == "await":
             # あとで決めるで開始 → 何をやったか選ぶ。選ぶ間は仮の記録（勉強）を控えに置いてある
@@ -701,7 +713,7 @@ class QuickWidget(QWidget):
             self._open_picker("record", activate=not remote, minutes=minutes)
             self._refresh_tasks()   # 最新の一覧（届いたら板に反映）
             return
-        self._record_and_reset(outcome[1])
+        self._record_and_reset(outcome[1], reason=forced.get("reason") if forced else "")
 
     def _finish_record(self, task):
         """何をやったか選び終えた（task=None は「記録しない」）：仮の記録を本当の記録に置き換えて送る"""
@@ -717,11 +729,12 @@ class QuickWidget(QWidget):
         else:
             self._push_state()   # 選び終えた（「記録しない」も）：アプリの「小窓で記録を選んでください」を消す
 
-    def _record_and_reset(self, item):
-        """記録を送る。面はすぐ次の計測に備え、記録の結果（本体が実際に記録した分数）は返事が来たら出す"""
+    def _record_and_reset(self, item, reason=""):
+        """記録を送る。面はすぐ次の計測に備え、記録の結果（本体が実際に記録した分数）は返事が来たら出す。
+        reason（本体が自動で止めた理由）があれば、止めたことも一緒に出す"""
         def done(r):
             if r.ok:
-                self._set_status(record_message(item, r.data))
+                self._set_status(forced_message(reason, item, r.data) if reason else record_message(item, r.data))
             elif should_retry(r.status):
                 self._set_status(OFFLINE_TEXT)
             else:

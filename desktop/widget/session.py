@@ -103,6 +103,28 @@ class TimerSession:
         state.add_pending(item)
         return ("record", item)
 
+    def stop_forced(self, cut_at=None):
+        """本体が自動で止めた（ゲームを開いた・勉強ではない状態の本番の判定）：尋ねずに、cut_at（本体が決めた区切り。
+        無ければ止めた時刻）までの分を記録する。項目を選んでいなければ「勉強」。
+        ("record", 記録)：控えに置いた／("empty", 0)：記録する分が無い／("auto", 番号)：自動の計測（今までどおり
+        小窓では記録しない）／None：計測していなかった"""
+        if not self.running or self.start_at is None:
+            return None
+        if self.auto:
+            return self.stop()
+        now = self.clock()
+        end = now
+        if isinstance(cut_at, (int, float)) and not isinstance(cut_at, bool):
+            end = min(now, max(self.start_at, float(cut_at)))
+        minutes = record_minutes(max(0.0, end - self.start_at))
+        self.running = False
+        if minutes <= 0:
+            self.reset()
+            return ("empty", 0)
+        item = state.make_record(self.task, minutes, end)
+        state.add_pending(item)
+        return ("record", item)
+
     def finish(self, task):
         """何をやったか選び終えた（task=None は「記録しない」）。記録（終えた時刻＝止めた時刻）か None を返す。
         仮の記録は本当の記録に置き換える（控えには残る＝送る前に強制終了されても失わない）"""
@@ -175,9 +197,13 @@ class CommandInbox:
         self._done = []           # 実行（または判断）済みの番号
         self.queued_start = None  # 選んでいる間に届いた「開始」のタスク名
 
-    def decide(self, reply, running, awaiting):
-        """返事（dict / None）→ ("stop",) / ("start", タスク名) / ("auto_start", タスク名, {"id", "started_at"}) /
-        ("restart", タスク名)（自動の計測を止めて手のタイマーに切り替える）/ None（何もしない・開始を覚えた）"""
+    def decide(self, reply, running, awaiting, auto=None):
+        """返事（dict / None）→ ("stop",) / ("auto_stop", 文)（本体が止めた自動の計測。文＝保留を作ったか・作らなかった理由）/
+        ("forced_stop", {"reason", "cut_at"})（本体が自動で止めた手のタイマー：
+        尋ねずに記録する）/ ("start", タスク名) / ("auto_start", タスク名, {"id", "started_at"}) /
+        ("restart", タスク名)（自動の計測を止めて手のタイマーに切り替える）/ None（何もしない・開始を覚えた）。
+        auto は今の自動の計測の番号（手のタイマー・止まっているときは None）。自動の計測を止める指示（auto_stop）は、
+        同じ番号の自動の計測のときだけ実行する（手のタイマーを止めない）"""
         if not isinstance(reply, dict) or not (reply.get("stop") or reply.get("start")):
             return None
         cid = reply.get("id")
@@ -188,7 +214,17 @@ class CommandInbox:
             self._done = (self._done + [cid])[-self.KEEP_IDS:]
         self.queued_start = None  # 新しい指示が来た：前に覚えた開始は捨てる
         if reply.get("stop"):
-            return ("stop",) if running else None
+            if not running:
+                return None
+            if reply.get("auto_stop"):
+                if str(reply["auto_stop"]) != str(auto or ""):
+                    return None
+                if reply.get("auto_note"):
+                    return ("auto_stop", str(reply["auto_note"]))   # 保留を作ったか・作らなかった理由を出す
+                return ("stop",)
+            if reply.get("record_reason"):
+                return ("forced_stop", {"reason": str(reply["record_reason"]), "cut_at": reply.get("cut_at")})
+            return ("stop",)
         task = str(reply.get("start") or "").strip()
         if task and running and reply.get("replace_auto"):
             return ("restart", task)
@@ -243,6 +279,11 @@ def record_message(item, reply):
     if got < sent:
         return f"「{task}」{got}分を記録（{sent}分のうち本体が確認できた分）"
     return f"「{task}」{got}分を記録しました"
+
+
+def forced_message(reason, item, reply):
+    """本体が自動で止めて記録したあとに面に出す文（止めた理由＋本体が記録した分数）"""
+    return f"{reason}ので止めました。{record_message(item, reply)}"
 
 
 def presence_mode_text(mode, since=""):

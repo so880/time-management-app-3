@@ -11,7 +11,7 @@
 ## 色（値は Apple のシステムカラー）
 黒（ダーク）が既定。アプリの設定 `ui_theme`（設定 › テーマ：黒／白）で切り替える（`IosShell.jsx` が
 `html[data-theme]` に反映し、`styles/tokens.css` の変数で色が変わる）。OS のライト／ダークの設定には合わせない。
-小窓（`quick_widget.py`）はいつもダークの色（`widget/style.py`）。
+小窓（`quick_widget.py`）はいつもダークの色（`desktop/widget/style.py`）。
 
 | 役割 | ライト | ダーク |
 | --- | --- | --- |

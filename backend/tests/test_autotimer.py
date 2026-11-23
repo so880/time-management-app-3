@@ -10,12 +10,15 @@
 - スマホ（Tailscale）からは答えられない
 - 本体を再起動しても保留が消えない・増えない
 """
+import sys
 from datetime import datetime, timedelta
+from unittest.mock import ANY
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import clock, config, crud, main, models, policy, remote_access, widget_api, widget_sessions, worker_secret
+from app import (clock, config, crud, main, models, policy, remote_access, sessions, widget_api, widget_sessions,
+                 worker_secret)
 from app.database import get_db
 from app.services import activity, autotimer, gate, presence, quota
 
@@ -219,7 +222,7 @@ def test_stop_when_away_three_minutes(gated, now):
     minutes(gated, at(10, 3), 18)            # 10:03〜10:20 席にいる
     minutes(gated, at(10, 21), 3, state="A")
     acts = run_until(gated, now, sid, at(10, 24, 30))
-    assert acts == [{"do": "stop_auto", "id": sid}]
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
     p = autotimer.pending_list(gated)["pending"]
     assert len(p) == 1 and p[0]["end"] == at(10, 21).timestamp() and p[0]["minutes"] == 20
     assert p[0]["reason"] == "away" and p[0]["credited_estimate"] == 20
@@ -241,7 +244,7 @@ def test_stop_when_phone_two_minutes(gated, now):
     assert run_until(gated, now, sid, at(10, 13, 30)) == []   # 1分だけでは止めない
     _phone_samples(at(10, 13), 1)
     acts = run_until(gated, now, sid, at(10, 14, 30))
-    assert acts == [{"do": "stop_auto", "id": sid}]
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
     p = autotimer.pending_list(gated)["pending"][0]
     assert p["end"] == at(10, 12).timestamp() and p["reason"] == "phone"   # スマホを見ていた分は入れない
 
@@ -255,7 +258,7 @@ def test_stop_when_game_or_video_opened(gated, now, kw, reason):
     ts = now(at(10, 15, 12))
     camera_ok(ts)
     acts = autotimer.tick(gated, view(running=True, auto_id=sid), ts)
-    assert acts == [{"do": "stop_auto", "id": sid}]
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
     p = autotimer.pending_list(gated)["pending"][0]
     assert p["reason"] == reason and p["end"] <= at(10, 15, 10).timestamp()   # 開いた後の分は入れない
 
@@ -266,7 +269,7 @@ def test_stop_when_pc_info_stops(gated, now):
     pc(at(10, 3, 40), at(10, 10))
     ts = now(at(10, 12))
     camera_ok(ts)
-    assert autotimer.tick(gated, view(running=True, auto_id=sid), ts) == [{"do": "stop_auto", "id": sid}]
+    assert autotimer.tick(gated, view(running=True, auto_id=sid), ts) == [{"do": "stop_auto", "id": sid, "note": ANY}]
     assert autotimer.pending_list(gated)["pending"][0]["reason"] == "pc_unknown"
 
 
@@ -293,8 +296,81 @@ def test_short_auto_session_is_dropped(gated, now):
     minutes(gated, at(10, 3), 1)
     minutes(gated, at(10, 4), 3, state="A")
     acts = run_until(gated, now, sid, at(10, 7, 30))
-    assert acts == [{"do": "stop_auto", "id": sid}]
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
     assert autotimer.pending_list(gated)["pending"] == []   # 3分（AUTOTIMER_MIN_PENDING_MIN 未満）は聞かずに捨てる
+    # 小窓には「答えてください」ではなく、数えない理由を出す（答える先が無いのに聞かない）
+    assert "答えてください" not in acts[0]["note"] and "5分未満" in acts[0]["note"]
+
+
+# ---------- 40分を超える自動の計測（2026-11-22：40分を超えると 0分で捨てられていた） ----------
+def test_long_auto_session_over_40_minutes_makes_pending(gated, now):
+    """PC の様子が途切れず届いていれば、40分を超えても保留が正しく作られる"""
+    sid = start_auto(gated, now)
+    minutes(gated, at(10, 3), 49)                 # 10:03〜10:51 席にいる
+    minutes(gated, at(10, 52), 3, state="A")
+    acts = run_until(gated, now, sid, at(10, 55, 30))
+    p = autotimer.pending_list(gated)["pending"]
+    assert len(p) == 1 and p[0]["reason"] == "away" and p[0]["minutes"] == 51
+    assert p[0]["end"] == at(10, 52).timestamp()
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
+    assert "答えてください" in acts[0]["note"]
+
+
+def test_long_auto_session_still_checks_from_start(gated, now):
+    """確かめる範囲は計測の始めから全部（動画サイトを開いた時刻までで切る。厳しさは変えない）"""
+    sid = start_auto(gated, now)
+    minutes(gated, at(10, 3), 60)
+    pc(at(10, 3, 40), at(10, 9, 50))
+    pc(at(10, 10), at(10, 10), video=True)
+    pc(at(10, 10, 10), at(11, 0))
+    ts = now(at(11, 0, 5))
+    camera_ok(ts)
+    acts = autotimer.tick(gated, view(running=True, auto_id=sid, started_at=at(10, 1).timestamp()), ts)
+    p = autotimer.pending_list(gated)["pending"][0]
+    assert p["reason"] == "video" and p["end"] == at(10, 9, 50).timestamp()
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
+
+
+def test_pc_history_covers_longest_session_and_memory_is_small():
+    """PC の様子は自動の計測の最長（記録の上限）まで残す。10秒ごとに9時間送っても数千件・1MB 未満"""
+    assert policy.AUTOTIMER_PC_KEEP_SEC >= (sessions.MAX_LOG_MINUTES * 60 + policy.AUTOTIMER_PC_STALE_SEC
+                                            + policy.AUTOTIMER_TICK_SEC)
+    t0 = at(8, 0).timestamp()
+    for i in range(9 * 3600 // policy.AUTOTIMER_PC_REPORT_SEC):
+        autotimer.note_pc(False, False, "", now_ts=t0 + i * policy.AUTOTIMER_PC_REPORT_SEC)
+    n = len(autotimer._pc)
+    assert n <= policy.AUTOTIMER_PC_KEEP_SEC // policy.AUTOTIMER_PC_REPORT_SEC + 1
+    size = sys.getsizeof(autotimer._pc) + sum(sys.getsizeof(r) + sum(sys.getsizeof(x) for x in r)
+                                              for r in autotimer._pc)
+    assert size < 1_000_000
+
+
+def test_max_length_session_ends_at_limit_not_zero(gated, now):
+    """8時間（記録の上限）で止めるときも、PC の様子が残っているので 0分にならない"""
+    sid = start_auto(gated, now)
+    end = at(10, 1) + timedelta(minutes=sessions.MAX_LOG_MINUTES)
+    minutes(gated, at(10, 3), sessions.MAX_LOG_MINUTES + 5)
+    pc(at(10, 3, 40), end + timedelta(seconds=30))
+    ts = now(end + timedelta(seconds=30))
+    camera_ok(ts)
+    acts = autotimer.tick(gated, view(running=True, auto_id=sid, started_at=at(10, 1).timestamp()), ts)
+    p = autotimer.pending_list(gated)["pending"][0]
+    assert p["reason"] == "max" and p["minutes"] == sessions.MAX_LOG_MINUTES
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
+
+
+def test_logs_start_stop_and_pending_at_warning(gated, now, caplog):
+    """止めた理由・始めた時刻・保留を作ったか捨てたか（理由つき）を warning で1行ずつ残す"""
+    caplog.set_level("WARNING", logger=autotimer.__name__)
+    sid = start_auto(gated, now)
+    minutes(gated, at(10, 3), 1)
+    minutes(gated, at(10, 4), 3, state="A")
+    run_until(gated, now, sid, at(10, 7, 30))
+    text = "\n".join(r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+    assert "始める指示を出しました（10:01 から" in text
+    assert "小窓が計測を始めました" in text
+    assert "止めました：席を離れた（10:01〜10:04・3分）→ 保留にせず捨てました" in text
+    assert "2026-11-19 10:07:30" in text   # 行に時刻を入れる（backend.log の行には時刻が付かない）
 
 
 # ---------- 手のタイマー ----------
@@ -305,7 +381,8 @@ def test_manual_timer_stops_on_game_not_on_youtube(gated, now):
     pc(at(10, 5, 10), at(10, 5, 10), game=True)
     ts = now(at(10, 5, 12))
     acts = autotimer.tick(gated, view(running=True, started_at=at(10, 0).timestamp()), ts)
-    assert {"do": "stop_manual", "reason": "game"} in acts
+    stop = next(a for a in acts if a["do"] == "stop_manual")
+    assert stop["reason"] == "game" and stop["cut_at"] == at(10, 5).timestamp()   # ゲームを開く前までを記録する
     # 同じ計測には1回だけ
     assert autotimer.tick(gated, view(running=True, started_at=at(10, 0).timestamp()), ts) == []
     # アプリの集中モードも
@@ -313,14 +390,16 @@ def test_manual_timer_stops_on_game_not_on_youtube(gated, now):
     assert {"do": "stop_focus", "reason": "game"} in acts
 
 
-def test_widget_api_game_stop_sends_plain_stop(db, now, monkeypatch):
+def test_widget_api_game_stop_records_without_asking(db, now, monkeypatch):
     monkeypatch.setattr(widget_api, "SessionLocal", lambda: _NoClose(db))
     ts = now(at(10, 5))
     widget_api.widget.update(widget_api.schemas.WidgetPing(running=True, task="SPI", started_at=ts - 300,
                                                           sent_at=ts, features=["auto"]), ts)
+    autotimer.note_pc(False, False, now_ts=ts - 10)
     autotimer.note_pc(True, False, "game.exe", now_ts=ts)
     widget_api.autotimer_tick(ts)
-    assert widget_api.widget.take_command(ts) == {"stop": True}   # ふつうの止め方（小窓は今までどおり記録する）
+    # 止めた理由と区切りを付ける（小窓は尋ねずに、区切りまでの分を記録する）
+    assert widget_api.widget.take_command(ts) == {"stop": True, "record_reason": "ゲームを開いた", "cut_at": ts - 10}
 
 
 # ---------- 保留は数えない・答え ----------
@@ -562,7 +641,7 @@ def test_restart_keeps_pending_and_session_without_duplicates(gated, now):
     ts = now(at(10, 44))
     camera_ok(ts)
     acts = autotimer.tick(gated, view(running=True, auto_id=sid), ts)   # 小窓がまだ続けていれば止めるだけ
-    assert acts == [{"do": "stop_auto", "id": sid}]
+    assert acts == [{"do": "stop_auto", "id": sid, "note": ANY}]
     gated.commit()
     autotimer.reset_memory()
     assert len(autotimer.pending_list(gated)["pending"]) == 1

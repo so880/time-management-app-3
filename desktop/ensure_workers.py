@@ -32,7 +32,7 @@ def glog(msg: str) -> None:
 
 
 def run_launcher(mode: str) -> None:
-    appctl.spawn([str(appctl.VENV_PYW), str(appctl.ROOT / "launcher.py"), mode])
+    appctl.spawn([str(appctl.VENV_PYW), str(appctl.DESKTOP_DIR / "launcher.py"), mode])
 
 
 def handle_request(is_system: bool) -> None:
@@ -55,7 +55,7 @@ def handle_request(is_system: bool) -> None:
         if req == "restart":
             run_launcher("restart")
         else:
-            appctl.spawn([str(appctl.VENV_PYW), str(appctl.ROOT / "diag.py")])
+            appctl.spawn([str(appctl.VENV_PYW), str(appctl.ROOT / "scripts" / "diag.py")])
         glog(f"依頼を実行しました: {req}")
     except OSError as e:
         glog(f"依頼を実行できません: {req}: {type(e).__name__}: {e}")

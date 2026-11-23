@@ -108,4 +108,12 @@
 
 このリポジトリは、コードを読んでもらうために公開しているもので、ほかの PC で動かすことは想定していません。そのため、起動や準備を楽にするためのバッチファイル（.bat）と、私の記録が入ったデータベースは含めていません。
 
-`models/` にある顔を検出するモデル（YuNet）は、OpenCV Zoo で公開されているものです。ライセンスは MIT License で、全文は `models/LICENSE-face_detection_yunet.txt` にあります。
+`desktop/models/` にある顔を検出するモデル（YuNet）は、OpenCV Zoo で公開されているものです。ライセンスは MIT License で、全文は `desktop/models/LICENSE-face_detection_yunet.txt` にあります。
+
+## フォルダの構成
+
+- `backend/`：サーバーのコードです。FastAPI の API と、データベースの読み書き、制限を外してよいかの判定が入っています。
+- `frontend/`：ブラウザで開く画面のコードです（React）。
+- `desktop/`：PC に常駐するプログラムです。ゲームと動画サイトを止めるプログラム、カメラで席にいるかを確かめるプログラム、デスクトップに出す小さなタイマーが入っています。
+- `docs/`：画面のデザインの決まりと、制限を外されないように防いでいる方法をまとめた文書、README の画像です。
+- `gas/`：Google カレンダーとスマホのページをつなぐ Google Apps Script のコードです。
