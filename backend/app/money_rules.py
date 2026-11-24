@@ -1,6 +1,6 @@
 """店名 → カテゴリの推定と、Amazon の見分け方（ここだけに書く）。mail_import・money_api・tools が使う。
 
-画面（frontend/src/money/csv.js の CAT_KEYWORDS）にも同じ考え方の一覧がある（JavaScript なので別に持っている）。
+画面（frontend/src/screens/money/csv.js の CAT_KEYWORDS）にも同じ考え方の一覧がある（JavaScript なので別に持っている）。
 ここの一覧は、メール取り込みの一覧（＝画面と同じ）に、カード明細の取り込みツールで足していた
 「モスバ」「えきねっと」「Amazonプライム」を加えたもの。
 """

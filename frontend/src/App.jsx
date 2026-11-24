@@ -3,13 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api.js'
 import ConfirmHost from './components/ConfirmHost.jsx'
-import IosShell from './ios/IosShell.jsx'
-import PhoneHome from './ios/PhoneHome.jsx'
+import IosShell from './screens/IosShell.jsx'
+import PhoneHome from './screens/phone/PhoneHome.jsx'
 import { PHONE_MAX_WIDTH, pickView, VIEW_KEY } from './lib/phoneView.js'
 import { useMedia } from './lib/useMedia.js'
 import { usePolling } from './lib/usePolling.js'
-import DaySetup from './views/DaySetup.jsx'
-import HabitLock from './views/HabitLock.jsx'
+import DaySetup from './fullscreen/DaySetup.jsx'
+import HabitLock from './fullscreen/HabitLock.jsx'
 
 // 本体に繋がらないときのお知らせ（どの画面でも同じものを 1 つだけ出す）
 // remote（スマホ・iPad から Tailscale 経由）のときは、PC が止まっている・Tailscale が切れている案内

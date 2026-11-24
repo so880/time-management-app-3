@@ -2,7 +2,7 @@
 // 見た目はほかのシートと同じ（SoftSheet）。押したボタンの位置から開き、Esc・背景・下へ引っぱると「いいえ」
 import { useRef } from 'react'
 import { answerConfirm, useConfirmRequest } from '../lib/confirm.js'
-import { Pill, SoftSheet } from '../ios/soft/parts.jsx'
+import { Pill, SoftSheet } from '../screens/shared/parts.jsx'
 
 export default function ConfirmHost() {
   const req = useConfirmRequest()

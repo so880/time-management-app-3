@@ -5,7 +5,7 @@
 // マナーモード（settings.habit_silent）・通知オフ（habit_notify=false）・通知に対応していない環境では何もしない
 import { useEffect, useRef } from 'react'
 import * as api from '../api.js'
-import { notify, notifyPermission } from '../components/notify.js'
+import { notify, notifyPermission } from './notify.js'
 import { hmToMin } from './format.js'
 
 const PRE_MIN = 5

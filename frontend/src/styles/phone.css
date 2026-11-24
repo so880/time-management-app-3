@@ -1,5 +1,5 @@
 /* =====================================================================
-   スマホのホーム（ios/PhoneHome.jsx）。部品は soft-parts.css（.sft）、ここは並べ方だけ
+   スマホのホーム（screens/phone/PhoneHome.jsx）。部品は soft-parts.css（.sft）、ここは並べ方だけ
    - 画面いっぱいの箱（100dvh）。見出しは固定、本文だけがスクロールする（.fit-page）
    - iPhone の画面の端（ノッチ・ホームバー）は env(safe-area-inset-*) で空ける（index.html の viewport-fit=cover）
    - 色・文字・間隔は tokens.css の変数だけ

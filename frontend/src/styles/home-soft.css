@@ -225,7 +225,7 @@ label.hds-row { cursor: pointer; }
 .hd-soft .hds-ic-live { display: inline-flex; align-items: baseline; gap: 6px; color: var(--c-green); font-weight: 600; }
 .hd-soft .hds-ic-livetask { color: var(--label); font-weight: 400; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ⏱ 自動のタイマーの答え待ち（ios/AutoTimerPending.jsx。答え待ちがあるときだけ、やること・予定の上に出す） */
+/* ⏱ 自動のタイマーの答え待ち（screens/home/AutoTimerPending.jsx。答え待ちがあるときだけ、やること・予定の上に出す） */
 .auto-pend { background: var(--surface); border-radius: var(--r-group); padding: var(--sp-3) var(--sp-4); margin: 0 0 var(--sp-3); }
 .auto-pend-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-3); color: var(--label); font-size: var(--fs-subhead); }
 .auto-pend-sub { color: var(--label-2); font-size: var(--fs-caption); }

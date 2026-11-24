@@ -1,5 +1,5 @@
 /* =====================================================================
-   今日のタブ（ios/soft/LifeSoft.jsx・FreeDay.jsx・RecordDay.jsx・DaySummary.jsx、週次レポート）。共通部品は soft-parts.css
+   今日のタブ（screens/today/LifeSoft.jsx・FreeDay.jsx・RecordDay.jsx・DaySummary.jsx、週次レポート）。共通部品は soft-parts.css
    ===================================================================== */
 /* ---------------- 今日 ---------------- */
 .lsf-caps { display: inline-flex; gap: 6px; flex-wrap: wrap; }

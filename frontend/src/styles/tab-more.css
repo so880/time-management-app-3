@@ -1,5 +1,5 @@
 /* =====================================================================
-   その他のタブ（ios/soft/MoreDash.jsx）・習慣（HabitsSoft.jsx）・その他から開いた画面の戻るバー。共通部品は soft-parts.css
+   その他のタブ（screens/more/MoreDash.jsx）・習慣（HabitsSoft.jsx）・その他から開いた画面の戻るバー。共通部品は soft-parts.css
    ===================================================================== */
 /* b：ウィジェットのダッシュボード（1720×640 でスクロールなし：6 列×3 段） */
 .osf-pane > .osf-side:not([hidden]) { min-height: 0; flex-direction: column; }

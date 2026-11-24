@@ -1,5 +1,5 @@
 // スマホ・iPad から開いたときの画面の選び方と、スマホのホームの表示の計算（純粋な関数。テスト：__tests__/phone-view.test.js）
-// - remote（Tailscale 経由で開いた：GET /api/remote/info の remote）で、幅が狭ければ「スマホのホーム」（ios/PhoneHome.jsx）
+// - remote（Tailscale 経由で開いた：GET /api/remote/info の remote）で、幅が狭ければ「スマホのホーム」（screens/phone/PhoneHome.jsx）
 // - 幅が広い（iPad）・PC の中では、今までの画面（IosShell）
 // - URL の ?view=phone / ?view=full、または本人が画面で選んだもの（保存した値）がいちばん強い
 

@@ -1,4 +1,4 @@
-// 起動時の「やることを決める」画面（views/DaySetup.jsx）の決まり
+// 起動時の「やることを決める」画面（fullscreen/DaySetup.jsx）の決まり
 // 本体の day_setup（backend/app/todo_api.py）と同じ決まり：締切が今日・明日・期限切れ → 必須に固定
 import { daysBetween } from './format.js'
 

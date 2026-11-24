@@ -14,5 +14,5 @@ export function useMedia(query) {
   return on
 }
 
-// ほかのタブ（ios/soft）で 2 列にする幅
+// ほかのタブ（今日・カレンダー・マネー・その他）で 2 列にする幅
 export const WIDE = '(min-width: 1000px)'

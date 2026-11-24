@@ -66,7 +66,7 @@ Apple のカレンダー（ダークモード）と同じ形：種類の色を�
 - 動き：利用者の操作への反応だけ（開く・閉じる・完了）。色・透明度の変化は 0.15〜0.3 秒、
   位置・大きさが変わるもの（シート・切り替え・ばねのように少し行きすぎて戻る動き）は 0.3〜0.6 秒
   （小窓：板が開く 0.28 秒・形が変わる 0.46 秒・画面のふちが開く 0.38 秒）
-- `prefers-reduced-motion` のときは画面（ブラウザ）は動かさない（CSS の `@media` と `ios/home/motion.js` の `reducedMotion()`）。
+- `prefers-reduced-motion` のときは画面（ブラウザ）は動かさない（CSS の `@media` と `screens/home/motion.js` の `reducedMotion()`）。
   小窓（PySide6）はこの設定を読まないので、いつも動く
 
 ## 1か所だけ目立たせるもの

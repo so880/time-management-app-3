@@ -1,7 +1,7 @@
 // 習慣の段階（完了／着手／まだ）の表示：着手（level min）は完了に数えない。解除の条件は本体の done のまま
 import { describe, expect, it } from 'vitest'
 import { habitLevel, habitStartedText, isHabitFull } from '../lib/habitLevel.js'
-import { condModel, gateProgress } from '../ios/home/unlockConds.js'
+import { condModel, gateProgress } from '../screens/home/unlockConds.js'
 
 const full = { id: 1, title: '就活', checked: true, level: 'full', done: true, need_minutes: 25, done_minutes: 30 }
 const minOk = { id: 2, title: 'AI面接', checked: true, level: 'min', done: false, need_minutes: 30, done_minutes: 12 }

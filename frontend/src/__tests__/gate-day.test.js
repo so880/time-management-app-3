@@ -1,13 +1,13 @@
 // 解除の条件（unlockConds）・1 日の形（dayModel）・小窓の経過（widgetStatus）・習慣の通知（habitStage）・
 // 「今日」のまとめと記録（DaySummary.checkRules・RecordDay.buildColumns / placeLabels）
 import { describe, expect, it } from 'vitest'
-import { condModel, gateProgress, habitState, studyGoalMet } from '../ios/home/unlockConds.js'
-import { dayModel } from '../ios/soft/dayModel.js'
+import { condModel, gateProgress, habitState, studyGoalMet } from '../screens/home/unlockConds.js'
+import { dayModel } from '../screens/today/dayModel.js'
 import { elapsedSec, nextTickDelayMs } from '../lib/widgetStatus.js'
 import { habitStage } from '../lib/useHabitNotifier.js'
-import { checkRules } from '../ios/soft/DaySummary.jsx'
-import { buildColumns, placeLabels } from '../ios/soft/RecordDay.jsx'
-import { remainStudySec } from '../ios/home/RemainTime.jsx'
+import { checkRules } from '../screens/today/DaySummary.jsx'
+import { buildColumns, placeLabels } from '../screens/today/RecordDay.jsx'
+import { remainStudySec } from '../screens/home/RemainTime.jsx'
 
 const gate = {
   required: [{ id: 1, title: 'ES', checked: true }, { id: 2, title: 'SPI', checked: false }],

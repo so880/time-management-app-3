@@ -1,5 +1,5 @@
 /* =====================================================================
-   ホーム以外のタブの共通部品。ios/soft/parts.jsx と対になる
+   ホーム以外のタブの共通部品。screens/shared/parts.jsx と対になる
    - すべて .sft の下に閉じる（従来の画面には影響しない）
    - 値（--mat-* / --row-bg / --spring など）は tokens.css。ホームの soft（home-soft.css）と同じ：丸い面・浮いた半透明の層・余白で分ける・ばねの動き
    - 旧スタイル（styles/base.css の body.liquid-glass button など）より後に読み込み、同じ強さ以上で上書きする

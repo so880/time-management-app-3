@@ -2,7 +2,7 @@
    ホームの共通部分（ルーレットのリール RouletteStage・見出し・ばねの動き）
    - 色・文字・間隔は tokens.css の変数だけ。行・まとまり・チェックは home.css（.hm-*）をそのまま使う
    - すべて .home.hm.hd の下に閉じる（ほかの画面・現在のホームには影響しない）
-   - 動き：ばね（--spring＝少し弾む／--spring-smooth＝ほぼ弾まない。ios/home/motion.js と同じ値。値は tokens.css）
+   - 動き：ばね（--spring＝少し弾む／--spring-smooth＝ほぼ弾まない。screens/home/motion.js と同じ値。値は tokens.css）
      動きを減らす設定（prefers-reduced-motion）のときは、位置・大きさの動きを止める
    ===================================================================== */
 

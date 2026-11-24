@@ -1,12 +1,12 @@
 // 家計（csv・logic・amazon）・大事な予定（important）・設定の CSV（SettingsIos.toCsv）・週単位の入力（HabitPanel.parsePeriodic）
 // 「今月」を使う関数は vi.setSystemTime で日時を固定する（現地時刻の Date で作るのでタイムゾーンに左右されない）
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildImportItems, normalizeDate, parseAmountCell, parseCSV } from '../money/csv.js'
-import { buildInsights, monthlyUsageSeries, seriesForPeriod } from '../money/logic.js'
-import { matchAmazonOrders, parseAmazonOrders } from '../money/amazon.js'
-import { importantOf, meetPattern, pickDefault } from '../ios/soft/important.js'
-import { toCsv } from '../ios/SettingsIos.jsx'
-import { parsePeriodic } from '../ios/HabitPanel.jsx'
+import { buildImportItems, normalizeDate, parseAmountCell, parseCSV } from '../screens/money/csv.js'
+import { buildInsights, monthlyUsageSeries, seriesForPeriod } from '../screens/money/logic.js'
+import { matchAmazonOrders, parseAmazonOrders } from '../screens/money/amazon.js'
+import { importantOf, meetPattern, pickDefault } from '../screens/shared/important.js'
+import { toCsv } from '../screens/settings/SettingsIos.jsx'
+import { parsePeriodic } from '../screens/more/HabitPanel.jsx'
 
 describe('money/csv', () => {
   it('parseCSV："" の引用・中の改行とカンマ・CR・空行', () => {

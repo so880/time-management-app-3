@@ -4,10 +4,10 @@ import { createRoot } from 'react-dom/client'
 // - tokens.css：色・文字・間隔・動きの変数（--*）だけ。最初に読む
 // - base.css：要素の初期値と旧画面（集中モード・起動画面・習慣ロック・就活・在席判定など。body.liquid-glass 系）
 // - home*.css：ホーム（DirSoft.jsx）と下のタブバー
-// - soft-parts.css：ホーム以外のタブの共通部品（ios/soft/parts.jsx）
+// - soft-parts.css：ホーム以外のタブの共通部品（screens/shared/parts.jsx）
 // - tab-*.css：今日／カレンダー／マネー／その他 のタブごと
-// - phone.css：スマホのホーム（iPhone から Tailscale 経由で開いたとき。ios/PhoneHome.jsx）
-// - day-setup.css：起動時の「やることを決める」（views/DaySetup.jsx）
+// - phone.css：スマホのホーム（iPhone から Tailscale 経由で開いたとき。screens/phone/PhoneHome.jsx）
+// - day-setup.css：起動時の「やることを決める」（fullscreen/DaySetup.jsx）
 // - utils.css：小さな決まった余白・幅（u-*）。最後に読む
 import './styles/tokens.css'
 import './styles/base.css'
