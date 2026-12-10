@@ -16,9 +16,9 @@ export const isHabitFull = (h) => habitLevel(h) === 'full'
 export const isHabitStarted = (h) => habitLevel(h) === 'min'
 
 // 着手の説明。習慣の完了は「今日の PC のタイマーの計測の合計が規定時間以上」（backend quota.auto_complete_habit_by_study）。
-// 本体の done_minutes（今日の合計）から残りの分を出す。無い（古い本体）ときは規定時間だけを書く
+// 本体の done_minutes（今日の合計。/api/todo/today・/api/gate/status の習慣の行に必ずある）から残りの分を出す
 export function habitStartedText(h) {
   const need = habitNeedMinutes(h)
-  const got = typeof h?.done_minutes === 'number' ? h.done_minutes : null
-  return got != null ? `着手・今日 ${got}分（今日あと${Math.max(0, need - got)}分の計測で完了）` : `着手（今日の計測の合計${need}分で完了）`
+  const got = h.done_minutes ?? 0
+  return `着手・今日 ${got}分（今日あと${Math.max(0, need - got)}分の計測で完了）`
 }

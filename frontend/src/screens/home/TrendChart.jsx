@@ -14,7 +14,7 @@ function TrendChart({ data }) {
   const ratePts = data.filter((d) => d.habit_rate != null)
     .map((d) => `${xs(data.indexOf(d))},${yRate(d.habit_rate)}`).join(' ')
   const goalDays = data.filter((d) => d.gate_done === true).length
-  const label = `最近${n}日（${data[0].label}〜${data[n - 1].label}）の勉強時間（最大 ${maxStudy}分）と習慣の達成率。ノルマ達成 ${goalDays}日`
+  const label = `最近${n}日（${data[0].label}〜${data[n - 1].label}）の勉強時間（席にいた時間。最大 ${maxStudy}分）と習慣の達成率（完了だけ）。ノルマ達成 ${goalDays}日`
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="trend-svg" role="img" aria-label={label}>
       {[0, 50, 100].map((p) => (

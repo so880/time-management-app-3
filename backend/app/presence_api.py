@@ -41,10 +41,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from . import (clock, config, crud, life_events, life_schedule, policy, remote_access, schemas, widget_sessions,
-               worker_secret)
+from . import clock, config, crud, policy, remote_access, schemas, widget_sessions, worker_secret
 from .database import get_db
-from .services import gate, google_events, habit_options, presence, quota
+from .services import calibration_cue, camera_windows, gate, habit_options, presence, quota
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -53,11 +52,7 @@ PRESENCE_DIR = config.LOG_DIR / "presence"           # 以前の在席の記録�
 
 MONITOR_START = policy.MONITOR_WINDOW["start"]   # 起きている時間（policy.py。ゲームの時間帯と同じ）
 MONITOR_END = policy.MONITOR_WINDOW["end"]
-CLASS_KEYWORDS = ("【大学】", "大学")   # Googleカレンダーの予定名でこれを含むものは授業扱い
-# 💼 面接などの予定（Google＋アプリの単発予定）の前後はカメラを強制オフ（面接アプリに影響させない。2026-11-03）
-CAMERA_OFF_MARGIN_MIN = 60
-# カメラを開いてはいけない理由（映り方の確認・調整も断る）
-NO_CAMERA_REASONS = ("camera_off", "exempt", "class")
+CAMERA_OFF_MARGIN_MIN = camera_windows.CAMERA_OFF_MARGIN_MIN   # 面接などの予定の前後にカメラを止める分（services/camera_windows）
 
 # 本体は1つのプロセスで動く前提（main.py の説明）。メモリの状態はロックで守る
 _state_lock = threading.Lock()
@@ -82,20 +77,7 @@ def reset_memory() -> None:
         _cam.update({"test_requested": 0.0, "result": None, "ping": None})
         _preview.update({"until": 0.0, "started": 0.0, "seq": 0, "frame": None, "meta": None, "at": 0.0})
         _calib.update({"started": 0.0, "samples": []})
-
-
-# ---------- 入口の確かめ ----------
-def _require_local(request: Request) -> None:
-    """PC の中からの要求だけ（スマホ・Tailscale 経由は 403）"""
-    if remote_access.request_is_remote(request):
-        raise HTTPException(status_code=403, detail="PC の中からだけ使えます（スマホからは使えません）")
-
-
-def _require_worker(request: Request) -> None:
-    """webcam_worker からの要求だけ（PC の中から、かつ合言葉が合うもの）"""
-    _require_local(request)
-    if not worker_secret.check(request.headers.get(worker_secret.HEADER)):
-        raise HTTPException(status_code=403, detail="ワーカーの合言葉が違います")
+    calibration_cue.reset()
 
 
 NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -105,52 +87,10 @@ NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 _hm_in = policy.in_window
 
 
-def _google_timed_events(db: Session, day: str) -> list[dict]:
-    """その日の Google の予定のうち時刻のあるもの（Google 連携が未設定・一時的な失敗は「予定なし」）"""
-    try:
-        return [g for g in google_events.google_events_for(db, day) or [] if not g.get("allday")]
-    except Exception:
-        logger.exception("Google の予定を読めません（%s）。予定なしとして扱います", day)
-        return []
-
-
-def class_blocks(db: Session, day: str) -> list[dict]:
-    """その日の授業の時間帯（時間割の「大学」＋ Googleカレンダーの【大学】。休講は除く）"""
-    out = [{"start": b["start"], "end": b["end"], "title": b["title"], "source": "timetable"}
-           for b in life_schedule.blocks_for(db, day, "大学") if not b["cancelled"]]
-    for g in _google_timed_events(db, day):
-        if not g.get("start") or not g.get("end"):
-            continue
-        if any(k in str(g.get("title") or "") for k in CLASS_KEYWORDS):
-            out.append({"start": g["start"], "end": g["end"], "title": g.get("title") or "", "source": "google"})
-    return sorted(out, key=lambda x: x["start"])
-
-
-def camera_off_windows(db: Session, day: str) -> list[dict]:
-    """カメラを強制オフにする時間帯 [{start, end, title, source}]（2026-11-03）：
-    1. camera_off=True の習慣（AI面接の練習など）の時間帯
-    2. 面接などの予定（名前に policy.EXEMPT_KINDS を含む。Google＋アプリの単発予定）の前後 CAMERA_OFF_MARGIN_MIN 分
-       ※ こちらは「24時間前に作成」の条件を付けない（カメラを止めるだけ。その間のタイマーの分は数えない）"""
-    s = crud.get_all_settings(db)
-    out = []
-    for it in quota.habits_for_date(db, day):
-        start, end = policy.norm_hm(it.start), policy.norm_hm(it.end)
-        if start and end and habit_options.habit_option(s, it, day).get("camera_off"):
-            out.append({"start": start, "end": end, "title": it.title, "source": "habit"})
-    events = [{"title": ev["title"] or "", "start": ev["start"], "end": ev["end"]}
-              for ev in life_events.list_events(day, db)]
-    events += [{"title": str(g.get("title") or ""), "start": g.get("start"), "end": g.get("end")}
-               for g in _google_timed_events(db, day)]
-    for ev in events:
-        start, end = policy.norm_hm(ev["start"]), policy.norm_hm(ev["end"])
-        if not start or not end:
-            continue
-        if policy.is_exempt_kind(ev["title"]):
-            # 前後の余白はその日の中で止める（面接などの特例と同じ policy.shift_clamped）
-            out.append({"start": policy.shift_clamped(day, start, -CAMERA_OFF_MARGIN_MIN),
-                        "end": policy.shift_clamped(day, end, CAMERA_OFF_MARGIN_MIN),
-                        "title": ev["title"], "source": "event"})
-    return sorted(out, key=lambda x: x["start"])
+# 授業・カメラ停止の時間帯の計算は services/camera_windows（数えなかった分の理由の内訳と同じものを使う）。
+# 名前はここにも残す（monitor_state はここの名前で呼ぶ。テストが差し替える）
+class_blocks = camera_windows.class_blocks
+camera_off_windows = camera_windows.camera_off_windows
 
 
 def _gated_habit_window_now(db: Session, settings: dict, day: str, hm: str) -> bool:
@@ -169,7 +109,7 @@ def _timer_running(db: Session, now_ts: float) -> bool:
             return True
     except Exception:
         logger.exception("小窓の計測区間を読めません（動いていない扱いにします）")
-    st = crud.state_view(db)
+    st = crud.focus_view(db)
     return st.get("page") == "active" and bool(st.get("current_task")) and bool(st.get("start_time"))
 
 
@@ -440,7 +380,7 @@ class ConfigBody(BaseModel):
 @router.post("/api/presence/config")
 def set_config(body: ConfigBody, request: Request, db: Session = Depends(get_db)):
     """在席判定・カメラの設定。在席判定をオフにする変更は、制限中は断り（423）、翌日から有効（当日の抜け道にしない）"""
-    _require_local(request)
+    remote_access.require_local(request)
     if body.presence_enabled is not None:
         value, looser = presence.enabled_change(crud.get_all_settings(db), bool(body.presence_enabled))
         if looser:
@@ -460,7 +400,7 @@ class ThresholdBody(BaseModel):
 @router.post("/api/presence/thresholds")
 def set_thresholds(body: ThresholdBody, request: Request, db: Session = Depends(get_db)):
     """顔の確からしさ・暗さの基準（調整の案を当てはめる）。下げる（甘くする）変更は制限中は 423・翌日から有効"""
-    _require_local(request)
+    remote_access.require_local(request)
     new, looser = presence.thresholds_change(crud.get_all_settings(db), body.score, body.dark)
     if looser:
         quota.deny_if_locked(db, "在席判定の基準を甘くすること")
@@ -472,7 +412,7 @@ def set_thresholds(body: ThresholdBody, request: Request, db: Session = Depends(
 @router.post("/api/presence/camera_test")
 def camera_test(request: Request):
     """画面の「カメラを確認」：ワーカーに1回だけ撮って報告させる（結果は /api/presence/config の camera.last）"""
-    _require_local(request)
+    remote_access.require_local(request)
     with _state_lock:
         _cam.update({"test_requested": clock.timestamp(), "result": None})
     return {"ok": True, "note": "ワーカーが次の確認（最長20秒）でカメラを開き、結果を報告します"}
@@ -481,7 +421,7 @@ def camera_test(request: Request):
 @router.post("/api/presence/camera_result")
 def camera_result(body: CameraResultBody, request: Request, db: Session = Depends(get_db)):
     """ワーカーからのカメラ確認の結果（合言葉つき）"""
-    _require_worker(request)
+    worker_secret.require_worker(request)
     result = {**body.model_dump(), "at": clock.now().strftime("%H:%M:%S")}
     with _state_lock:
         _cam.update({"result": result, "test_requested": 0.0})
@@ -493,7 +433,7 @@ def camera_result(body: CameraResultBody, request: Request, db: Session = Depend
 def ping(body: PingBody, request: Request, db: Session = Depends(get_db)):
     """ワーカーからの在席のサンプル（約2秒ごとに撮ったものを約10秒ごとにまとめて。合言葉つき・PC の中からだけ）。
     監視対象の時間だけ1分ごとに数える（services/presence.record_samples）"""
-    _require_worker(request)
+    worker_secret.require_worker(request)
     now = clock.now()
     now_ts = now.timestamp()
     samples = [x.model_dump() for x in body.samples]
@@ -505,7 +445,7 @@ def ping(body: PingBody, request: Request, db: Session = Depends(get_db)):
                             "width": 0, "height": 0, "backend": "", "error": "",
                             "at": now.strftime("%H:%M:%S")}
     if _calibrating(now_ts):
-        _calibration_collect(samples, now_ts)
+        _calibration_collect(samples)
     st = monitor_state(db, now, with_calibration=False)
     if not st["monitor"]:
         return {"ok": True, "recorded": False, "reason": st["reason"]}
@@ -557,7 +497,7 @@ def list_habit_options(db: Session = Depends(get_db)):
 def put_habit_option(body: HabitOptionBody, request: Request, db: Session = Depends(get_db)):
     """習慣ごとの設定。タイマーだけで数える方向の変更（画角外・カメラ停止・記録だけにする・最低時間を短くする）は
     制限中は 423、そうでなければ翌日から有効（2026-11-10 依頼者の決定）"""
-    _require_local(request)
+    remote_access.require_local(request)
     item = next((it for it in quota.habit_items(db) if it.title == body.title.strip()), None)
     if item is None:
         raise HTTPException(status_code=404, detail="その習慣が見つかりません")
@@ -638,9 +578,9 @@ def _preview_view(db: Session) -> dict:
 @router.post("/api/presence/preview/start")
 def preview_start(request: Request, db: Session = Depends(get_db)):
     """映り方の確認を始める（PREVIEW_SEC 秒で自動で止まる。もう一度押すと延長）。授業・面接の前後・特例中は 409"""
-    _require_local(request)
+    remote_access.require_local(request)
     st = monitor_state(db, with_calibration=False)
-    if st["reason"] in NO_CAMERA_REASONS:
+    if st["reason"] in presence.NO_CAMERA_REASONS:
         raise HTTPException(status_code=409, detail=f"いまはカメラを開けません（{st['label']}）")
     now_ts = clock.timestamp()
     with _state_lock:
@@ -654,7 +594,7 @@ def preview_start(request: Request, db: Session = Depends(get_db)):
 @router.post("/api/presence/preview/stop")
 def preview_stop(request: Request):
     """映り方の確認をやめる（画像はメモリから消す）"""
-    _require_local(request)
+    remote_access.require_local(request)
     with _state_lock:
         _preview.update({"until": 0.0, "frame": None, "meta": None, "at": 0.0})
     return {"ok": True}
@@ -663,7 +603,7 @@ def preview_stop(request: Request):
 @router.get("/api/presence/preview/wanted")
 def preview_wanted(request: Request):
     """ワーカーが約1秒ごとに見に来る：いま映り方の確認の画像を送るか（合言葉つき）"""
-    _require_worker(request)
+    worker_secret.require_worker(request)
     return {"active": _preview_active()}
 
 
@@ -680,7 +620,7 @@ class PreviewFrameBody(BaseModel):
 @router.post("/api/presence/preview/frame")
 def preview_frame(body: PreviewFrameBody, request: Request):
     """ワーカーからの映り方の確認の画像（合言葉つき）。確認中でなければ受け取らない（409）。メモリにだけ置く"""
-    _require_worker(request)
+    worker_secret.require_worker(request)
     now_ts = clock.timestamp()
     frame = None
     if body.jpeg_b64:
@@ -710,7 +650,7 @@ def preview_frame(body: PreviewFrameBody, request: Request):
 @router.get("/api/presence/preview/state")
 def preview_state(request: Request, db: Session = Depends(get_db)):
     """画面が約3回/秒読む：映り方の確認の様子（顔の枠・明るさ・判定・今日の分ごとの結果）"""
-    _require_local(request)
+    remote_access.require_local(request)
     return Response(content=json.dumps(_preview_view(db), ensure_ascii=False), media_type="application/json",
                     headers=NO_STORE)
 
@@ -718,7 +658,7 @@ def preview_state(request: Request, db: Session = Depends(get_db)):
 @router.get("/api/presence/preview/frame.jpg")
 def preview_image(request: Request):
     """いまのカメラの画像（確認中だけ。保存しない・キャッシュさせない・PC の中からだけ）"""
-    _require_local(request)
+    remote_access.require_local(request)
     with _state_lock:
         frame = _preview["frame"] if clock.timestamp() < _preview["until"] else None
     if frame is None:
@@ -727,7 +667,7 @@ def preview_image(request: Request):
 
 
 # ---------- 調整（10分の案内つき） ----------
-def _calibration_collect(samples: list[dict], now_ts: float) -> None:
+def _calibration_collect(samples: list[dict]) -> None:
     with _state_lock:
         started = _calib["started"]
         if not started:
@@ -763,34 +703,40 @@ def _calibration_view(db: Session) -> dict:
             "total_min": presence.CALIBRATION_TOTAL_MIN, "current": current,
             "saved": ({k: v for k, v in saved.items() if k != "samples"} if isinstance(saved, dict) else None),
             "thresholds": presence.thresholds(crud.get_all_settings(db)),
-            "mode": presence.mode_info(crud.get_all_settings(db))}
+            "mode": presence.mode_info(crud.get_all_settings(db)),
+            # 前回の結果の見出し（やり直しが要るか）。画面に出すだけ
+            "outcome": (calibration_cue.outcome(saved["suggestion"])
+                        if isinstance(saved, dict) and isinstance(saved.get("suggestion"), dict) else None)}
 
 
 @router.post("/api/presence/calibration/start")
 def calibration_start(request: Request, db: Session = Depends(get_db)):
     """調整を始める（10分。画面の案内に合わせて動く）。授業・面接の前後・特例中は 409"""
-    _require_local(request)
+    remote_access.require_local(request)
     st = monitor_state(db, with_calibration=False)
-    if st["reason"] in NO_CAMERA_REASONS:
+    if st["reason"] in presence.NO_CAMERA_REASONS:
         raise HTTPException(status_code=409, detail=f"いまはカメラを開けません（{st['label']}）")
+    started = clock.timestamp()
     with _state_lock:
-        _calib.update({"started": clock.timestamp(), "samples": []})
+        _calib.update({"started": started, "samples": []})
+    calibration_cue.note_start(started)   # 小窓の合図（段階の変わり目と終わり）
     return _calibration_view(db)
 
 
 @router.post("/api/presence/calibration/stop")
 def calibration_stop(request: Request, db: Session = Depends(get_db)):
     """調整をやめる（集めたサンプルは捨てる）"""
-    _require_local(request)
+    remote_access.require_local(request)
     with _state_lock:
         _calib.update({"started": 0.0, "samples": []})
+    calibration_cue.note_stop()
     return _calibration_view(db)
 
 
 @router.post("/api/presence/calibration/finish")
 def calibration_finish(request: Request, db: Session = Depends(get_db)):
     """調整を終えて、結果（確からしさ・明るさだけ）と基準の案を保存する。基準を当てはめるのは本人（/api/presence/thresholds）"""
-    _require_local(request)
+    remote_access.require_local(request)
     now_ts = clock.timestamp()
     with _state_lock:
         started = _calib["started"]
@@ -806,7 +752,9 @@ def calibration_finish(request: Request, db: Session = Depends(get_db)):
     db.commit()
     with _state_lock:
         _calib.update({"started": 0.0, "samples": []})
-    return {**_calibration_view(db), "result": sug}
+    calibration_cue.note_result(sug, now_ts)   # 小窓の合図：終わりました／やり直しが必要です
+    # outcome：画面の見出し（やり直しが要るか）。案の作り方・当てはめ方は変えない
+    return {**_calibration_view(db), "result": sug, "outcome": calibration_cue.outcome(sug)}
 
 
 @router.get("/api/presence/calibration")
@@ -818,7 +766,7 @@ def calibration_state(db: Session = Depends(get_db)):
 def enforce_stop(request: Request, db: Session = Depends(get_db)):
     """試運転に戻す（本番の取りやめ・本番になる予定の取り消し）。数える分が増える＝弱める変更なので、
     制限中は断り（423）、翌日から有効。本番に戻すのは調整をもう一度終えたとき（翌日から）"""
-    _require_local(request)
+    remote_access.require_local(request)
     value, looser = presence.enforce_stop_change(crud.get_all_settings(db))
     if value is not None:
         if looser:

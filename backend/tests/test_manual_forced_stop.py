@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import clock, crud, main, models, policy, widget_api
+from app import crud, main, models, policy, widget_api
 from app.database import get_db
 from app.services import autotimer, presence
 
@@ -52,24 +52,6 @@ def _fresh(monkeypatch, tmp_path):
     monkeypatch.setattr(state, "SESSION_FILE", tmp_path / "quick_widget_session.json")
     yield
     autotimer.reset_memory()
-
-
-@pytest.fixture()
-def now(monkeypatch):
-    def freeze(when: datetime) -> float:
-        monkeypatch.setattr(clock, "now", lambda: when)
-        monkeypatch.setattr(clock, "timestamp", lambda: when.timestamp())
-        return when.timestamp()
-    return freeze
-
-
-@pytest.fixture()
-def gated(db):
-    """在席判定オン・本番（席にいた分だけを数える日）"""
-    crud.set_setting(db, presence.KEY_ENABLED, True)
-    crud.set_setting(db, presence.KEY_ENFORCE, {"from": "2000-01-01", "stop_from": "", "calibrated_at": ""})
-    db.commit()
-    return db
 
 
 @pytest.fixture()
@@ -146,7 +128,8 @@ def test_game_stop_of_manual_timer_records_without_asking(gated, client, now):
     assert log.content == "勉強" and log.minutes == 11 and log.credited_minutes == 10
     assert crud.study_minutes(gated) == 10
     msg = session.forced_message(act[1]["reason"], item, r)
-    assert msg == "ゲームを開いたので止めました。「勉強」11分を記録しました"
+    # 数えなかった分（11分のうち1分）があるときは「数えたのは ○分」も出す（2026-12-01）
+    assert msg == "ゲームを開いたので 10:11 で止めました。「勉強」11分を記録・数えたのは 10分"   # 止めた時刻も出す（第2弾）
 
 
 def test_game_stop_keeps_selected_task(gated):

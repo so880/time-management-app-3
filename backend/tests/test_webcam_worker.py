@@ -25,6 +25,26 @@ def test_model_file_matches_recorded_hash(ww):
     assert "f12e12798e8314f7c074a6656816c048dcc95b7a" in ww.MODEL_URL   # 取得元はコミットで固定
 
 
+def test_openblas_threads_set_before_numpy_is_loaded():
+    """numpy の OpenBLAS のスレッドを1にする設定は、numpy を読み込む（activity_vision・cv2）より前に置く。
+    新しいプロセスで読み込み、設定が入っていて numpy が読み込まれていることを確かめる（本人が決めた値はそのまま）"""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    desk = Path(__file__).resolve().parents[2] / "desktop"
+    src = (desk / "webcam_worker.py").read_text(encoding="utf-8")
+    assert src.index('os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")') < src.index("import activity_vision")
+    code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import webcam_worker; "
+            "print(os.environ.get('OPENBLAS_NUM_THREADS'), 'numpy' in sys.modules)")
+    env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_NUM_THREADS"}
+    out = subprocess.run([sys.executable, "-c", code, str(desk)], capture_output=True, text=True, env=env, timeout=60)
+    assert out.stdout.split() == ["1", "True"], out.stderr
+    env["OPENBLAS_NUM_THREADS"] = "2"
+    out = subprocess.run([sys.executable, "-c", code, str(desk)], capture_output=True, text=True, env=env, timeout=60)
+    assert out.stdout.split() == ["2", "True"], out.stderr
+
+
 def test_yunet_runs_on_blank_images(ww):
     det = ww.Detector(cv2)
     assert det.name == "yunet"

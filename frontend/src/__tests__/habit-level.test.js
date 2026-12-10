@@ -20,7 +20,6 @@ describe('habitLevel', () => {
   })
   it('着手の説明：今日の合計と、完了までの残り（今日の合計で完了）', () => {
     expect(habitStartedText(minOk)).toBe('着手・今日 12分（今日あと18分の計測で完了）')
-    expect(habitStartedText({ ...minForced, done_minutes: undefined })).toBe('着手（今日の計測の合計30分で完了）')
   })
 })
 

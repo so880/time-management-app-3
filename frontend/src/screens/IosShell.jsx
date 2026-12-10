@@ -9,12 +9,13 @@
 // - 設定タブは非表示でもマウントしたまま（環境音の再生を止めないため）。習慣の通知も常時動かす（useHabitNotifier）
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useHabitNotifier } from '../lib/useHabitNotifier.js'
+import { UxScreen } from '../lib/uxlog.js'
 import Active from '../fullscreen/Active.jsx'
 import Review from '../fullscreen/Review.jsx'
 import Sos from '../fullscreen/Sos.jsx'
 import MoneyIos from './money/MoneyIos.jsx'
 import HomeIos from './home/HomeIos.jsx'
-import CalendarTab from './calendar/CalendarTab.jsx'
+import CalendarMonth from './calendar/CalendarMonth.jsx'
 import LifeIos from './today/LifeIos.jsx'
 import MoreIos, { MORE_PAGES } from './more/MoreIos.jsx'
 import SettingsIos from './settings/SettingsIos.jsx'
@@ -92,17 +93,11 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
   const page = state.page ?? 'dashboard'
   const inFlow = page !== 'dashboard' // 集中モード・ふりかえり・SOS 中はタブより優先
 
-  // ◐ テーマ（黒／白）：設定 ui_theme を html[data-theme] に反映（CSS 変数で色が変わる）
-  useEffect(() => {
-    const t = settings?.ui_theme === 'light' ? 'light' : 'dark'
-    document.documentElement.dataset.theme = t
-  }, [settings?.ui_theme])
-
   // ---- 画面スタック（ブラウザの戻る・Esc と同期） ----
-  // F23：ページ全体はスクロールしない（.tab-pane の中だけ）ので、先頭へ戻すのも表示中の .tab-pane
+  // ページ全体はスクロールしない（.tab-pane の中だけ）ので、先頭へ戻すのも表示中の .tab-pane
   const scrollTop = () => {
     window.scrollTo({ top: 0 })
-    document.querySelectorAll('.tab-pane:not([hidden]), .fit-body, .fit-scroll').forEach((el) => { el.scrollTop = 0 })
+    document.querySelectorAll('.tab-pane:not([hidden]), .fit-body').forEach((el) => { el.scrollTop = 0 })
   }
   const push = useCallback((id) => {
     if (!MORE_PAGES[id]) return
@@ -190,6 +185,7 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
 
   return (
     <div className="ios-shell soft-nav">
+      <UxScreen part="shell" name={inFlow ? page : tab === 'more' && top ? `more/${top}` : tab} />
       <div className="ios-content">
         {inFlow && (
           <div key={page} className="page-anim tab-pane">
@@ -209,7 +205,7 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
         <div className="tab-pane" hidden={inFlow || tab !== 'home'}>
           <HomeIos key={`h${resetTicks.home ?? 0}`}
                    settings={settings} state={state} logs={logs}
-                   onStateChange={onStateChange} onSettingsChange={onSettingsChange}
+                   onStateChange={onStateChange}
                    resetTick={resetTicks.home ?? 0} showToast={showToast}
                    onOpenPage={openPage} />
         </div>
@@ -220,9 +216,9 @@ function IosShell({ settings, state, logs, compactMode, setCompactMode,
                    jumpDate={lifeJump.date} jumpTick={lifeJump.tick} />
         </div>
         <div className="tab-pane" hidden={inFlow || tab !== 'cal'}>
-          <CalendarTab key={`c${resetTicks.cal ?? 0}`}
-                       settings={settings} onSettingsChange={onSettingsChange} showToast={showToast}
-                       onOpenDay={openDay} />
+          <CalendarMonth key={`c${resetTicks.cal ?? 0}`}
+                         settings={settings} onSettingsChange={onSettingsChange} showToast={showToast}
+                         onOpenDay={openDay} />
         </div>
         <div className="tab-pane" hidden={inFlow || tab !== 'money'}>
           <MoneyIos key={`m${resetTicks.money ?? 0}`}

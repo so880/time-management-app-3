@@ -90,14 +90,19 @@ describe('lib/schedule', () => {
       schedule: [{ id: 1, start: '09:00', end: '10:30', title: '講義' }],
       events: [{ id: 2, start: '08:00', end: '08:30', title: '朝会' }],
       google: [{ id: 'x', allday: true, title: '祝日' }],
-      notion: [{ id: 'n1', origin: 'work', start: '13:00', end: '14:00', title: '作業', kind: 'タスク' }],
+      sheet: [{ id: 'E1', kind: 'event', start: '13:00', end: '14:00', title: '作業', category: '私用', allday: false },
+              { id: 'T2', kind: 'due', start: '17:00', end: '', title: 'ES', category: '就活', allday: false }],
       entries: [{ id: 3, start: '07:00', end: '07:30', title: '散歩' }],
       study: [{ start: '11:00', end: '11:25', title: '英単語' }],
     })
-    expect(items.map((i) => i.kind)).toEqual(['google', 'entry', 'event', 'schedule', 'study', 'notion'])
+    expect(items.map((i) => i.kind)).toEqual(['google', 'entry', 'event', 'schedule', 'study', 'sheet', 'sheet'])
     const g = items[0]
     expect([g.start, g.end, g.id]).toEqual(['', '終日', 'gx'])
-    expect(items[5]).toMatchObject({ category: '作業予定', notionKind: 'タスク', label: 'Notion・作業予定' })
+    expect(items[5]).toMatchObject({ id: 'shE1', sheetKind: 'event', category: '私用', label: 'シート', end: '14:00' })
+    // シートの締切は時刻があっても時間帯ではない（予定の時間・空き時間に入れない）
+    expect(items[6]).toMatchObject({ id: 'shT2d', sheetKind: 'due', category: '締切', label: 'シート・締切', start: '17:00', end: '' })
+    expect(isPlan(items[6])).toBe(false)
+    expect(isPlan(items[5])).toBe(true)
     expect(items[4].id).toBe('s0')
     expect(isRecord(items[1])).toBe(true)
     expect(isPlan(items[2])).toBe(true)

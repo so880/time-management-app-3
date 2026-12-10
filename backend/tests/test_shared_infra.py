@@ -31,7 +31,7 @@ def test_http_json_ok_and_empty(monkeypatch):
     assert http_json.post("https://example.invalid/x", {"a": 1}, headers={"x-goog-api-key": "k"}, timeout=7) == {"ok": True}
     assert seen == {"url": "https://example.invalid/x", "timeout": 7, "body": b'{"a": 1}', "method": "POST", "key": "k"}
     monkeypatch.setattr(http_json.urllib.request, "urlopen", lambda req, timeout: _Res(b"  "))
-    assert http_json.get("https://example.invalid/") is None
+    assert http_json.request("GET", "https://example.invalid/") is None
 
 
 @pytest.mark.parametrize("exc,status", [
@@ -54,7 +54,7 @@ def test_http_json_errors_are_one_type(monkeypatch, exc, status):
 def test_http_json_not_json(monkeypatch):
     monkeypatch.setattr(http_json.urllib.request, "urlopen", lambda req, timeout: _Res(b"<html>login</html>"))
     with pytest.raises(http_json.HttpError) as e:
-        http_json.get("https://example.invalid/")
+        http_json.request("GET", "https://example.invalid/")
     assert e.value.status is None and "JSON" in str(e.value)
 
 

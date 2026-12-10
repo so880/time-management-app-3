@@ -47,7 +47,7 @@
   font-size: var(--fs-caption); line-height: 20px; font-weight: 600; font-variant-numeric: tabular-nums;
 }
 .dsx-card.tone-orange .dsx-count { background: var(--c-orange-soft); color: var(--c-orange); }
-.dsx-card.tone-notion .dsx-count { background: color-mix(in srgb, var(--tl-notion) 18%, transparent); color: var(--tl-notion-text); }
+.dsx-card.tone-sheet .dsx-count { background: color-mix(in srgb, var(--tl-sheet) 18%, transparent); color: var(--tl-sheet-text); }
 .dsx .dsx-desc { margin-top: 2px; font-size: var(--fs-footnote); line-height: var(--lh-footnote); color: var(--label-2); }
 .dsx-empty { margin: 0; padding: var(--sp-2) 0; font-size: var(--fs-subhead); line-height: var(--lh-subhead); color: var(--label-2); }
 
@@ -91,7 +91,7 @@ body .dsx input.dsx-tag-input { width: 140px; }
   font-size: var(--fs-caption); line-height: 22px; font-weight: 600; font-variant-numeric: tabular-nums;
 }
 .dsx-chip.is-hot, .dsx-chip.is-soon { background: var(--c-orange-soft); color: var(--c-orange); }
-.dsx-chip.is-notion { background: color-mix(in srgb, var(--tl-notion) 16%, transparent); color: var(--tl-notion-text); }
+.dsx-chip.is-sheet { background: color-mix(in srgb, var(--tl-sheet) 16%, transparent); color: var(--tl-sheet-text); }
 
 /* 締切で固定された必須（スイッチの代わり） */
 .dsx-fixed {
@@ -161,7 +161,7 @@ body .dsx .dsx-disc-chev { width: 16px; height: 16px; color: var(--label-3); tra
 }
 .dsx-ag.k-fixed { --k: var(--tl-fixed); --k-text: var(--tl-fixed-text); }
 .dsx-ag.k-habit { --k: var(--tl-habit); --k-text: var(--tl-habit-text); }
-.dsx-ag.k-notion { --k: var(--tl-notion); --k-text: var(--tl-notion-text); }
+.dsx-ag.k-sheet { --k: var(--tl-sheet); --k-text: var(--tl-sheet-text); }
 .dsx-ag.is-past { background: color-mix(in srgb, var(--k) var(--tl-past), transparent); }
 .dsx-ag-time { font-size: var(--fs-footnote); line-height: var(--lh-footnote); color: var(--tl-sub); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dsx-ag-title { font-size: var(--fs-subhead); line-height: var(--lh-subhead); font-weight: 600; color: var(--k-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

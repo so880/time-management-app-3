@@ -2,7 +2,9 @@
 // Apps Script 経由で Google カレンダーに反映（スマホでも見られる）・メインカレンダーの読み取り・iPhone の記録の取り込み
 import { useCallback, useEffect, useState } from 'react'
 import * as api from '../../api.js'
+import { confirmDialog } from '../../lib/confirm.js'
 import { useAsyncAction } from '../../lib/useAsyncAction.js'
+import GcalSheetPart from './GcalSheetPart.jsx'
 
 export default function GcalSection({ settings, onSettingsChange, showToast, onPulled }) {
   const [url, setUrl] = useState(settings.gas_url ?? '')
@@ -32,6 +34,19 @@ export default function GcalSection({ settings, onSettingsChange, showToast, onP
     showToast('入力内容を保存してから実行します 💾')
   }
   const saveSetting = (changes) => run(async () => onSettingsChange(await api.updateSettings(changes)))
+  // 合言葉を新しくする：本体が新しい値を作り、Apps Script の TOKEN_PC とアプリの両方を入れ替える（値は誰も見ない）
+  const rotateToken = async () => {
+    const yes = await confirmDialog(
+      'PC の合言葉を新しくしますか？ 新しい値は本体が作り、Apps Script とアプリの両方を自動で入れ替えます（値は表示しません）。'
+      + '制限中は変更できません。Apps Script は 2026-12-03 版以降が必要です。',
+      { ok: '新しくする' })
+    if (!yes) return
+    await run(async () => {
+      const r = await api.rotateGasToken()
+      refresh()
+      return r
+    }, (r) => `🔑 合言葉を${r.message}`)
+  }
 
   return (
     <details className="ios-widget u-mt14" open>
@@ -53,6 +68,15 @@ export default function GcalSection({ settings, onSettingsChange, showToast, onP
                       onChange={(e) => setEnabled(e.target.checked)} /> 自動同期</label>
       </div>
       {tokenSet && <div className="caption">✅ 合言葉は保存済みです（変えるときだけ入力してください）</div>}
+      {tokenSet && (
+        <div className="edit-row">
+          <button type="button" className="small" disabled={busy} onClick={rotateToken}>🔑 合言葉を新しくする</button>
+          <span className="caption">
+            {status?.token_pending ? '入れ替えの途中です（もう一度押すと続きを行います）'
+              : status?.token_rotated ? `最後に新しくした日時：${status.token_rotated}` : ''}
+          </span>
+        </div>
+      )}
       {/* 何をGoogleカレンダーへ送るか（保存後「今すぐ同期」で反映） */}
       <div className="caption u-mt10">📤 カレンダーに送るもの</div>
       <div className="edit-row u-wrap">
@@ -105,13 +129,17 @@ export default function GcalSection({ settings, onSettingsChange, showToast, onP
           {dirty && <strong className="warn-text">　⚠ 入力欄が保存済みと違います（保存を押すか、同期/読み取りで自動保存）</strong>}
         </div>
       )}
+      {status?.configured && <GcalSheetPart gasVersion={st.gas_version} showToast={showToast} />}
       <div className="caption">
         📥 メインカレンダーの予定は<strong>読み取り専用</strong>で5分ごとに取り込み、カレンダー・今日・ホームに
         表示します（アプリから変更はしません。FocusCafeカレンダーは送信専用）。
       </div>
-      {(st.last_sync || st.error || st.phone_imported || st.phone_refused || st.last_pull || st.pull_error) && (
-        <div className={(st.error || st.pull_error) ? 'warn-box' : 'info-box'}>
+      {(st.last_sync || st.error || st.phone_imported || st.phone_refused || st.last_pull || st.pull_error || st.token_error || st.token_mismatch) && (
+        <div className={(st.error || st.pull_error || st.token_error || st.token_mismatch) ? 'warn-box' : 'info-box'}>
+          {/* 合言葉が断られ続けている（裏の呼び出しは30分ごとに休んでいる）。Apps Script の TOKEN_PC を入れ直すと消える */}
+          {st.token_mismatch && <div>⚠️ {st.token_mismatch}</div>}
           {st.error && <div>⚠️ {st.error}</div>}
+          {st.token_error && <div>⚠️ 合言葉の入れ替え：{st.token_error}</div>}
           {st.pull_error && <div>⚠️ 読み取り：{st.pull_error}</div>}
           {st.last_sync && <div className="caption">最終同期 {st.last_sync}（{st.pushed}件）・以後6時間ごとに自動同期</div>}
           {st.last_pull && <div className="caption">📥 Googleの予定の最終読み取り {st.last_pull}（{st.pulled}件）・5分ごとに自動</div>}

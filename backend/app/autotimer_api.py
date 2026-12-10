@@ -19,22 +19,12 @@ from .services import autotimer
 router = APIRouter()
 
 
-def _require_local(request: Request) -> None:
-    """PC の中からの要求だけ（スマホ・Tailscale 経由は 403）"""
-    if remote_access.request_is_remote(request):
-        raise HTTPException(status_code=403, detail="PC の中からだけ使えます（スマホからは答えられません）")
-
-
-def _require_worker(request: Request) -> None:
-    """ワーカー（pc_tracker）からの要求だけ（PC の中から、かつ合言葉が合うもの）"""
-    _require_local(request)
-    if not worker_secret.check(request.headers.get(worker_secret.HEADER)):
-        raise HTTPException(status_code=403, detail="ワーカーの合言葉が違います")
+LOCAL_ONLY_DETAIL = "PC の中からだけ使えます（スマホからは答えられません）"   # 遠くから来たときの 403 の文
 
 
 @router.post("/api/autotimer/pc")
 def post_pc(body: schemas.AutoTimerPc, request: Request):
-    _require_worker(request)
+    worker_secret.require_worker(request, LOCAL_ONLY_DETAIL)
     autotimer.note_pc(body.game, body.video, body.game_name)
     return {"ok": True, "interval_sec": policy.AUTOTIMER_PC_REPORT_SEC}
 
@@ -56,7 +46,7 @@ def get_pending(db: Session = Depends(get_db)):
 
 @router.post("/api/autotimer/answer")
 def post_answer(body: schemas.AutoTimerAnswer, request: Request, db: Session = Depends(get_db)):
-    _require_local(request)
+    remote_access.require_local(request, LOCAL_ONLY_DETAIL)
     try:
         out = autotimer.answer(db, body.id, body.choice, body.habit)
         db.commit()
@@ -73,7 +63,7 @@ def post_answer(body: schemas.AutoTimerAnswer, request: Request, db: Session = D
 
 @router.put("/api/autotimer/config")
 def put_config(body: schemas.AutoTimerConfig, request: Request, db: Session = Depends(get_db)):
-    _require_local(request)
+    remote_access.require_local(request, LOCAL_ONLY_DETAIL)
     crud.set_setting(db, autotimer.KEY_ENABLED, bool(body.enabled))
     db.commit()
     return {"ok": True, "enabled": bool(body.enabled)}

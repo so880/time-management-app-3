@@ -1,0 +1,188 @@
+/* =====================================================================
+   ホーム 案A「次の1つ」（2026-12-07 依頼者の決定 1。DirSoft.jsx とその部品）
+   - 広い横画面：左 600px（いま・次の1つ・今日の勉強）＋右（やること｜締め切り｜予定）。1720×640 で縦スクロールなし
+   - 狭い画面（スマホ 390）：1 列に積む。タブの入れ物の中だけが縦に動く
+   - 動き（砂時計・完了で弾ける・満ちる棒・つまみ・行が浮かぶ）は CSS と SVG だけ。「動きを減らす」設定ではすべて止める
+   - 色・大きさは tokens.css の値（ダーク・ライト両方）。見出し（.hds-head）と状態のカプセルは home-soft.css のまま
+   ===================================================================== */
+
+/* ---- 並び ---- */
+.h2-grid { display: flex; flex-direction: column; gap: 14px; }
+.is-wide .h2-grid { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 600px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 22px; }
+.h2-left { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; }
+.h2-card { background: var(--row-bg); border-radius: 26px; corner-shape: squircle; padding: 16px 20px; min-width: 0; }
+.h2-dim { color: var(--label-2); }
+.h2-num { font-variant-numeric: tabular-nums; }
+
+/* ---- いま（計測の小さな面） ---- */
+.h2-now { background: var(--hero-bg); border-radius: 30px; corner-shape: squircle; padding: 16px 22px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 18px; align-items: center; animation: h2RowIn 0.6s var(--spring) both; }
+.h2-kicker { display: flex; align-items: center; gap: 0; font-size: var(--fs-subhead); line-height: var(--lh-subhead); color: var(--label-2); min-width: 0; }
+.h2-kicker.pv-warn { color: var(--c-orange); }
+.h2-now .h2-kicker { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.h2-task { margin-top: 2px; font-size: 19px; line-height: 24px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h2-clock { display: block; font-size: 58px; font-weight: 300; letter-spacing: -0.03em; line-height: 1; margin-top: 4px; }
+.h2-sub { margin-top: 6px; font-size: var(--fs-subhead); line-height: var(--lh-subhead); color: var(--label-2); }
+.h2-now .cl { margin-top: 6px; }
+.h2-now .cl-line, .h2-now .cl-warn, .h2-now .cl-hint { font-size: var(--fs-footnote); line-height: var(--lh-footnote); }
+.h2-side { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: var(--fs-footnote); color: var(--label-2); }
+.home.hm.hd button.h2-round { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--fill-2); color: var(--label); }
+.home.hm.hd button.h2-round.play, .home.hm.hd button.h2-round.play:hover { background: var(--tint-soft); color: var(--tint-text); }
+.home.hm.hd button.h2-round svg { width: 20px; height: 20px; }
+.home.hm.hd button.h2-round.play svg { margin-left: 3px; }
+
+/* 砂時計（Hourglass.jsx）：上の砂が減り、下が満ち、落ちる筋が流れ、最後にくるっと返る */
+.hg { display: block; overflow: visible; flex: 0 0 auto; }
+.hg .hg-frame { fill: none; stroke: var(--label-3); stroke-width: 2; }
+.hg .hg-cap { fill: var(--label-2); }
+.hg .hg-sand { fill: var(--c-yellow); }
+.hg .hg-bot { transform: translateY(34px); }
+.hg .hg-stream { stroke: var(--c-yellow); stroke-width: 1.6; stroke-dasharray: 2 3; animation: hgStream 0.5s linear infinite; }
+.hg.run { animation: hgFlip 8s var(--spring) infinite; transform-box: fill-box; transform-origin: 50% 50%; }
+.hg.run .hg-top { animation: hgTop 8s linear infinite; }
+.hg.run .hg-bot { animation: hgBot 8s linear infinite; }
+@keyframes hgStream { to { stroke-dashoffset: -10; } }
+@keyframes hgTop { 0% { transform: translateY(0); } 88%, 100% { transform: translateY(34px); } }
+@keyframes hgBot { 0% { transform: translateY(34px); } 88%, 100% { transform: translateY(0); } }
+@keyframes hgFlip { 0%, 90% { transform: rotate(0); } 100% { transform: rotate(180deg); } }
+
+/* ---- 次の1つ（ルーレット） ---- */
+.h2-next-top { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.home.hm .h2-next-top h3 { margin: 0; font-size: 17px; font-weight: 700; flex: 0 0 auto; }
+.h2-next-note { margin-left: auto; font-size: var(--fs-caption, 12px); color: var(--label-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h2-slot { position: relative; height: 64px; margin-top: 10px; border-radius: 18px; corner-shape: squircle; background: var(--fill-2); overflow: hidden; }
+.h2-slot::before, .h2-slot::after { content: ''; position: absolute; left: 0; right: 0; height: 16px; z-index: 2; pointer-events: none; }
+.h2-slot::before { top: 0; background: linear-gradient(var(--row-bg), transparent); }
+.h2-slot::after { bottom: 0; background: linear-gradient(transparent, var(--row-bg)); }
+.h2-slot.landed { animation: h2Land 0.6s var(--spring) both; }
+@keyframes h2Land { 0% { transform: scale(0.97); } 50% { transform: scale(1.015); } 100% { transform: none; } }
+.h2-reel { will-change: transform; }
+.h2-face { height: 64px; display: flex; align-items: center; gap: 10px; padding: 0 16px; font-size: 19px; font-weight: 700; white-space: nowrap; min-width: 0; }
+.h2-face-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.h2-face.is-hint { font-size: var(--fs-body); font-weight: 500; color: var(--label-2); }
+.h2-tg { flex: 0 0 auto; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 8px; background: var(--fill); color: var(--label-2); }
+.h2-tg.orange { background: var(--c-orange-soft); color: var(--c-orange); }
+.h2-tg.red { background: var(--c-red-soft, rgba(255, 69, 58, 0.18)); color: var(--c-red); }
+.h2-tg.blue { background: var(--tint-soft); color: var(--tint-text); }
+.h2-mm { margin-left: auto; flex: 0 0 auto; font-size: var(--fs-footnote); font-weight: 600; color: var(--label-2); }
+.h2-acts { display: flex; align-items: center; gap: 10px; margin-top: 12px; min-width: 0; }
+.home.hm.hd button.h2-pill { display: inline-flex; align-items: center; gap: 6px; height: 44px; padding: 0 20px; border-radius: 22px; flex: 0 0 auto; white-space: nowrap; background: var(--fill-2); color: var(--label); font-size: 15px; font-weight: 600; }
+.home.hm.hd button.h2-pill.solid, .home.hm.hd button.h2-pill.solid:hover { background: var(--tint); color: var(--tint-fg, #fff); }
+.home.hm.hd button.h2-pill svg { width: 15px; height: 15px; }
+.home.hm.hd button.h2-link { margin-left: auto; font-size: var(--fs-subhead); color: var(--tint-text); white-space: nowrap; min-height: 32px; }
+.home.hm.hd button.h2-alt { font-size: var(--fs-footnote); color: var(--label-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 32px; }
+.h2-warn { margin-top: 8px; font-size: var(--fs-footnote); color: var(--c-orange); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- 今日の勉強（満ちる棒） ---- */
+.h2-study-lab { display: flex; align-items: baseline; gap: 8px; font-size: 14px; white-space: nowrap; min-width: 0; }
+.h2-study-lab b { font-size: 20px; }
+.h2-study-lab .h2-dim:last-child { margin-left: auto; font-size: 12px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.h2-bar { position: relative; height: 5px; border-radius: 3px; background: var(--fill); overflow: hidden; }
+.h2-bar i { display: block; height: 100%; border-radius: inherit; background: var(--tint); transform-origin: left center; animation: h2Grow 1.2s var(--spring-smooth) 0.3s both; }
+.h2-bar.green i { background: var(--c-green); }
+.h2-study .h2-bar { height: 10px; border-radius: 5px; margin-top: 8px; }
+.h2-study .h2-bar i { background: linear-gradient(90deg, var(--c-green), #7CF29A); }
+.h2-study .h2-bar::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent); transform: translateX(-100%); animation: h2Sheen 3.2s ease-in-out 1.6s infinite; }
+@keyframes h2Grow { from { transform: scaleX(0); } }
+@keyframes h2Sheen { 60%, 100% { transform: translateX(100%); } }
+
+/* ---- 右：やること｜締め切り｜予定 ---- */
+.h2-panel { background: var(--row-bg); border-radius: 28px; corner-shape: squircle; padding: 14px 18px 12px; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.h2-panel > .auto-pend, .h2-panel > .hds-auto { margin-bottom: 10px; }
+.h2-tabs { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); align-self: center; width: min(480px, 100%); padding: 3px; border-radius: 14px; background: var(--fill-2); flex: 0 0 auto; }
+.h2-knob { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 3); border-radius: 11px; background: var(--seg-on); transform: translateX(calc(var(--i, 0) * 100%)); transition: transform 0.55s var(--spring); box-shadow: 0 3px 8px rgba(0, 0, 0, 0.3); }
+.home.hm.hd button.h2-tab { position: relative; z-index: 1; height: 32px; font-size: 14px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--label); }
+.h2-tab-n { font-size: 12px; font-weight: 600; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--fill); color: var(--label-2); display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; }
+.h2-tab-n.hot { background: var(--c-orange); color: #000; }
+.h2-pages { position: relative; flex: 1 1 auto; min-height: 0; margin-top: 12px; }
+/* 面の中はスクロールしない（依頼者の決定）：列の高さは面に合わせ、入らない行は FitList が「ほか ○件 ›」にまとめる */
+.h2-page { display: flex; flex-direction: column; gap: 10px; }
+.h2-cols { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
+.is-wide .h2-cols { grid-template-rows: minmax(0, 1fr); }
+.is-wide .h2-page { position: absolute; inset: 0; overflow: hidden;
+  opacity: 0; transform: translateX(18px) scale(0.99); pointer-events: none; transition: opacity 0.25s ease, transform 0.55s var(--spring-smooth); }
+.is-wide .h2-page.from-left { transform: translateX(-18px) scale(0.99); }
+.is-wide .h2-page.on { opacity: 1; transform: none; pointer-events: auto; }
+.is-narrow .h2-page:not(.on) { display: none; }
+.h2-col { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.h2-fit { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.is-wide .h2-fit { overflow: hidden; }
+.h2-fit > [data-fit-item="head"]:not(:first-child) { margin-top: 8px; }
+.home.hm.hd button.h2-fit-more { flex: 0 0 auto; align-self: flex-start; min-height: 24px; padding: 0 6px; font-size: var(--fs-subhead); font-weight: 600; color: var(--tint-text); }
+/* 「ほか ○件 ›」で開く全部の一覧（やること） */
+.h2-all { display: flex; flex-direction: column; gap: 14px; }
+.h2-gh { display: flex; align-items: baseline; gap: 8px; padding: 0 4px 2px; font-size: 13px; font-weight: 700; color: var(--label-2); min-width: 0; }
+.h2-gh + .h2-gh, .h2-col > * + .h2-gh { margin-top: 8px; }
+.h2-gh-c { font-weight: 600; font-variant-numeric: tabular-nums; }
+.h2-gh-note { font-weight: 400; margin-left: auto; font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h2-gate { font-weight: 600; font-size: 11px; color: var(--c-orange); background: var(--c-orange-soft); padding: 1px 7px; border-radius: 8px; }
+.h2-foot { grid-column: 1 / -1; font-size: 12px; color: var(--label-2); padding: 4px 4px 0; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
+.home.hm.hd button.h2-foot-link { color: var(--tint-text); font-size: 12px; }
+.h2-empty { padding: 6px 6px; font-size: var(--fs-subhead); line-height: var(--lh-subhead); color: var(--label-2); }
+.h2-state { grid-column: 1 / -1; }
+
+/* 行 */
+.h2-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 7px 10px 7px 12px; border-radius: 16px; corner-shape: squircle; background: var(--fill-2);
+  animation: h2RowIn 0.6s var(--spring) both; animation-delay: calc(var(--i, 0) * 45ms); }
+@keyframes h2RowIn { from { opacity: 0; transform: translateY(12px) scale(0.97); } }
+.h2-row-body { flex: 1 1 auto; min-width: 0; }
+.h2-row-t { font-size: 15px; font-weight: 600; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.h2-row-s { font-size: 12.5px; line-height: 17px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.h2-row-s .red { color: var(--c-red); }
+.h2-row-s .orange { color: var(--c-orange); }
+.h2-row.is-done .h2-row-t { color: var(--label-2); text-decoration: line-through; text-decoration-color: var(--label-3); }
+.h2-row.tone-red { box-shadow: inset 3px 0 0 var(--c-red); }
+.h2-row.tone-orange { box-shadow: inset 3px 0 0 var(--c-orange); }
+.h2-row.tone-blue { box-shadow: inset 3px 0 0 var(--tint); }
+.h2-row.is-now { box-shadow: inset 3px 0 0 var(--tint); }
+.h2-pd { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: 12.5px; line-height: 17px; color: var(--label-2); white-space: nowrap; min-width: 0; }
+.h2-pd b { color: var(--label); font-weight: 600; }
+.h2-pd .h2-bar { flex: 1 1 auto; max-width: 140px; min-width: 40px; }
+.h2-pd .h2-dim { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.h2-dot { width: 22px; height: 22px; border-radius: 50%; flex: 0 0 auto; border: 2px solid var(--label-2); }
+.h2-dot.half { border-color: var(--c-orange); background: conic-gradient(var(--c-orange) 0 40%, transparent 0); }
+.h2-dot.ok { border: 0; background: var(--c-green); display: grid; place-items: center; }
+.h2-dot.ok::after { content: ''; width: 9px; height: 5px; border: solid #000; border-width: 0 0 2px 2px; transform: rotate(-45deg) translate(1px, -1px); }
+.h2-time { flex: 0 0 48px; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; font-size: 14px; font-weight: 600; line-height: 18px; }
+.h2-time span { color: var(--label-2); font-weight: 400; font-size: 12px; }
+.h2-row-acts { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.h2-row input.hm-check { flex: 0 0 auto; }
+.h2-col .hds-add { border-radius: 16px; corner-shape: squircle; overflow: hidden; background: var(--fill-2); }
+
+/* 押せる丸（開始・完了） */
+.home.hm.hd button.h2-rb { flex: 0 0 auto; position: relative; width: 36px; height: 36px; border-radius: 50%; background: var(--fill); color: var(--label); display: grid; place-items: center; }
+.home.hm.hd button.h2-rb.play, .home.hm.hd button.h2-rb.play:hover { background: var(--tint-soft); color: var(--tint-text); }
+.home.hm.hd button.h2-rb svg { width: 16px; height: 16px; }
+.home.hm.hd button.h2-rb.play svg { margin-left: 2px; }
+.home.hm.hd button.h2-ghost { height: 30px; padding: 0 12px; border-radius: 15px; background: var(--fill-2); font-size: var(--fs-footnote); white-space: nowrap; }
+
+/* 完了で弾ける（DoneButton.jsx）：丸が縮んでばねで戻り、まわりに粒と輪が散る */
+.h2-burst { position: absolute; inset: 0; pointer-events: none; }
+.h2-burst i { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: var(--c); opacity: 0; transform: rotate(var(--a)) translateY(0) scale(1); }
+.h2-burst b { position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--c-green); opacity: 0; }
+.home.hm.hd button.h2-ck.pop { animation: h2CkPop 0.6s var(--spring) both; background: var(--c-green); color: #000; }
+.h2-ck.pop .h2-burst i { animation: h2Spark 0.75s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
+.h2-ck.pop .h2-burst b { animation: h2Ring 0.6s ease-out both; }
+/* シートの行の ✓：完了を送れたときに、押した丸の場所へ重ねて弾けさせる（DoneButton の BurstAt） */
+.h2-burst-at { position: fixed; z-index: 60; pointer-events: none; display: grid; place-items: center; border-radius: 50%; background: var(--c-green); color: #000; animation: h2CkPop 0.6s var(--spring) both; }
+.h2-burst-at svg { width: 16px; height: 16px; }
+@keyframes h2CkPop { 0% { transform: scale(1); } 25% { transform: scale(0.7); } 100% { transform: scale(1); } }
+@keyframes h2Spark { 0% { opacity: 1; transform: rotate(var(--a)) translateY(0) scale(1.2); } 100% { opacity: 0; transform: rotate(var(--a)) translateY(-34px) scale(0.3); } }
+@keyframes h2Ring { 0% { opacity: 0.9; transform: scale(0.6); } 100% { opacity: 0; transform: scale(2.4); } }
+
+/* ---- 動きを減らす設定：位置・大きさの動きは止める（色・中身は最後の状態のまま） ---- */
+@media (prefers-reduced-motion: reduce) {
+  .h2-now, .h2-row, .h2-slot.landed, .h2-bar i, .h2-study .h2-bar::after, .hg.run, .hg.run .hg-top, .hg.run .hg-bot, .hg .hg-stream,
+  .home.hm.hd button.h2-ck.pop, .h2-ck.pop .h2-burst i, .h2-ck.pop .h2-burst b, .h2-burst-at { animation: none; }
+  .h2-ck.pop .h2-burst { display: none; }
+  .h2-knob, .is-wide .h2-page { transition: none; }
+}
+
+/* ---- 狭い画面（スマホ 390）：1 列に積む ---- */
+.hd-soft.is-narrow .h2-panel { min-height: 560px; }
+.hd-soft.is-narrow .h2-cols { grid-template-columns: minmax(0, 1fr); }
+.hd-soft.is-narrow .h2-now { gap: 12px; padding: 14px 16px; }
+.hd-soft.is-narrow .h2-acts { flex-wrap: wrap; row-gap: 6px; }
+.hd-soft.is-narrow .h2-clock { font-size: 46px; }
+.hd-soft.is-narrow .h2-next-note, .hd-soft.is-narrow .h2-gh-note, .hd-soft.is-narrow .h2-study-lab .h2-dim:last-child { display: none; }
+.hd-soft.is-narrow .h2-pd { flex-wrap: wrap; white-space: normal; }
+.hd-soft.is-narrow .h2-warn { white-space: normal; }

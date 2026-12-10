@@ -222,41 +222,44 @@ def _verified_seconds(sessions: list[dict], ids: list[int]) -> float:
     return total
 
 
+def _sessions_locked(db: Session) -> list[dict]:
+    """読むだけの区間：この db の作業用の写し（まだ commit していない変更）があればそれ、無ければキャッシュ（_lock の中で呼ぶ）"""
+    stage = db.info.get(_STAGE)
+    if stage is None:
+        _load_locked(db)
+        return _cache["sessions"]
+    return stage["sessions"]
+
+
 def observed_seconds(db: Session, now: float | None = None) -> int:
     """いま計測中の計測について、本体が確かめられた秒数（使用済みにはしない）"""
     now = clock.timestamp() if now is None else now
     with _lock:
-        stage = db.info.get(_STAGE)
-        if stage is None:
-            _load_locked(db)
-            sessions = _cache["sessions"]
-        else:
-            sessions = stage["sessions"]
+        sessions = _sessions_locked(db)
         return int(_verified_seconds(sessions, _chain(sessions, now)))
+
+
+def observed_intervals(db: Session, now: float | None = None) -> list[tuple[float, float]]:
+    """いま計測中の計測について、本体が確かめた区間 [(始め, 終わり)]（使用済みにはしない。claim が返す区間と同じ選び方）。
+    計測中の「いま止めたら数える分」の表示（services/counting.live_view）に使う"""
+    now = clock.timestamp() if now is None else now
+    with _lock:
+        sessions = _sessions_locked(db)
+        return sorted((float(sessions[i]["start"]), float(sessions[i]["last"])) for i in _chain(sessions, now)
+                      if float(sessions[i]["last"]) - float(sessions[i]["start"]) >= PING_SEC)
 
 
 def last_seen(db: Session) -> float:
     """手のタイマー（小窓）の区間の最後の時刻（本体の時計。区間が無ければ 0）。
     自動のタイマー（services/autotimer）は、これより後からしか自動の区間を始めない（同じ時間を二重に数えないため）"""
     with _lock:
-        stage = db.info.get(_STAGE)
-        if stage is None:
-            _load_locked(db)
-            sessions = _cache["sessions"]
-        else:
-            sessions = stage["sessions"]
-        return max((float(s["last"]) for s in sessions), default=0.0)
-
-
-def claim_minutes(db: Session, end_ts: float) -> int:
-    """end_ts に終わった計測について、記録してよい分数を返し、その区間を使用済みにする
-    （commit は呼び出し側。記録の追加と同じ commit にする。commit までは他の要求から使えないよう押さえる）"""
-    return claim(db, end_ts)[0]
+        return max((float(s["last"]) for s in _sessions_locked(db)), default=0.0)
 
 
 def claim(db: Session, end_ts: float) -> tuple[int, list[tuple[float, float]]]:
-    """claim_minutes と同じ。あわせて、確かめた区間 [(始め, 終わり)]（本体の時計の UNIX 秒）も返す
-    （在席の確かめ：この区間のうちカメラで席にいた分だけを数える。services/presence）"""
+    """end_ts に終わった計測について、記録してよい分数と、確かめた区間 [(始め, 終わり)]（本体の時計の UNIX 秒）を返し、
+    その区間を使用済みにする（commit は呼び出し側。記録の追加と同じ commit にする。commit までは他の要求から使えないよう押さえる）。
+    区間は在席の確かめに使う（この区間のうちカメラで席にいた分だけを数える。services/presence）"""
     with _lock:
         stage = _stage_locked(db)
         sessions = stage["sessions"]
@@ -276,3 +279,10 @@ def claim(db: Session, end_ts: float) -> tuple[int, list[tuple[float, float]]]:
             stage["reserved"].append(start)
         _save(db, stage, now_wall)
         return int(sec // 60), intervals   # 確かめられた秒数の切り捨て（足すのは届く時間の差 NET_TOLERANCE_SEC だけ）
+
+
+def all_intervals(db: Session) -> list[tuple[float, float]]:
+    """覚えている小窓の手のタイマーの区間すべて [(始め, 終わり)]（使用済みも。読むだけ）。
+    iPhone のタイマーの記録が PC の計測と重なった分を数えないのに使う（services/pc_timers）"""
+    with _lock:
+        return [(float(x["start"]), float(x["last"])) for x in _sessions_locked(db)]

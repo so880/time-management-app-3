@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import * as api from '../../api.js'
 import { fmtMD, hmOf, parseYmd, weekdayJa } from '../../lib/format.js'
-import { dueLabel, isForced, workState, workWhen } from '../../lib/daySetup.js'
+import { dueLabel, isForced } from '../../lib/daySetup.js'
 import { isPlan, normalizeDayItems } from '../../lib/schedule.js'
 import { IconCheck, IconChevronDown, IconPlus, IconXmark } from '../../screens/home/icons.jsx'
 
@@ -99,7 +99,7 @@ export function SetupRow({ row, tags, today, tomorrow, onChange, onRemove, onDon
                  onChange={(e) => onChange({ ...row, title: e.target.value })} />
         )}
         <div className="dsx-row-meta">
-          {row.notion && <span className="dsx-chip is-notion" title="Notion の項目（名前・締切・タグは Notion で変えます）">Notion</span>}
+          {row.notion && <span className="dsx-chip" title="Notion の項目（名前・締切・タグは Notion で変えます）">Notion</span>}
           {srcText(row) && <span className="dsx-meta-text">{srcText(row)}</span>}
           {row.notion ? (
             row.tag && <span className="dsx-meta-text">{row.tag}</span>
@@ -142,26 +142,6 @@ export function SetupRow({ row, tags, today, tomorrow, onChange, onRemove, onDon
                 title={onDone ? '今日はやらない（未完了のままなので、明日また表示されます）' : 'この行を外す'}>
           <IconXmark />
         </button>
-      </div>
-    </li>
-  )
-}
-
-/* Notion の作業予定の1件（スイッチで必須に入れる） */
-export function WorkRow({ w, rows, today, tomorrow, onToggle }) {
-  const { on, forced } = workState(rows, w, tomorrow)
-  return (
-    <li className={'dsx-row dsx-work' + (on ? ' is-must' : '')}>
-      {forced
-        ? <span className="dsx-fixed" title="締切が近いため必須（外せません）">必須</span>
-        : <Switch checked={on} label={`「${w.title}」を今日の必須にする`} onChange={(v) => onToggle(w, v)} />}
-      <div className="dsx-row-main">
-        <span className="dsx-row-name">{w.title}</span>
-        <div className="dsx-row-meta">
-          <span className="dsx-chip is-notion">作業予定 {workWhen(w, fmtMD)}</span>
-          {w.tag && <span className="dsx-meta-text">{w.tag}</span>}
-          <DueChip due={w.due} today={today} hot={forced} />
-        </div>
       </div>
     </li>
   )
@@ -240,23 +220,21 @@ export function Disclosure({ id, title, summary, defaultOpen = false, children }
   )
 }
 
-/* ---- 今日の予定（時間割・単発の予定・Google・Notion。読むだけ） ---- */
+/* ---- 今日の予定（時間割・単発の予定・Google・シート。読むだけ） ---- */
 const AGENDA_KIND = {
   schedule: { cls: 'k-fixed', label: '時間割' },
   habit: { cls: 'k-habit', label: '習慣' },
   event: { cls: 'k-event', label: '予定' },
   google: { cls: 'k-event', label: 'Google' },
-  notion: { cls: 'k-notion', label: 'Notion' },
-  work: { cls: 'k-notion', label: '作業予定' },
+  sheet: { cls: 'k-sheet', label: 'シート' },
 }
 
 export function agendaItems(day) {
   return normalizeDayItems(day)
     .filter((it) => !it.cancelled && it.category !== '睡眠'
-      && (isPlan(it) || ((it.kind === 'google' || it.kind === 'notion') && it.end === '終日')))
+      && (isPlan(it) || ((it.kind === 'google' || it.kind === 'sheet') && it.end === '終日')))
     .map((it) => {
-      const k = it.kind === 'schedule' && it.category === '習慣' ? 'habit'
-        : it.kind === 'notion' && it.origin === 'work' ? 'work' : it.kind
+      const k = it.kind === 'schedule' && it.category === '習慣' ? 'habit' : it.kind
       return { ...it, k: AGENDA_KIND[k] ? k : 'event' }
     })
 }

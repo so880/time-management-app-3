@@ -1,6 +1,8 @@
 // 小窓・スマホ・アプリの計測の状態のそろえ方（lib/widgetStatus.js の純粋な関数）
 import { describe, expect, it } from 'vitest'
-import { elapsedSec, stopNotice, stoppedView, widgetEvent } from '../lib/widgetStatus.js'
+import {
+  connectionState, elapsedSec, START_FAILED_SHOW_MS, STALE_MS, startFailedNotice, stopNotice, stoppedView, widgetEvent,
+} from '../lib/widgetStatus.js'
 
 describe('widgetEvent', () => {
   it('計測中 → 止まった（アプリ・小窓・スマホのどこで止めても）で知らせる', () => {
@@ -48,5 +50,32 @@ describe('アプリから止めた直後（2026-11-09）', () => {
   })
   it('新しい計測が始まっていれば出さない', () => {
     expect(stopNotice({ task: '勉強', at: 10_000 }, running, 10_500, 60_000)).toBe(null)
+  })
+})
+
+describe('通信できていないとき（2026-12-01）', () => {
+  const base = { running: true, task: '勉強', started_at: 1000, fetchedAt: 100_000 }
+  it('読めた直後は ok、STALE_MS を過ぎたら ok でない（古い「計測中」を出し続けない）', () => {
+    expect(connectionState(base, 100_000 + STALE_MS)).toEqual({ ok: true, lastOkAt: 100_000 })
+    expect(connectionState(base, 100_000 + STALE_MS + 1).ok).toBe(false)
+  })
+  it('続けて失敗した印（offline）があれば ok でない', () => {
+    expect(connectionState({ ...base, offline: true }, 100_000).ok).toBe(false)
+  })
+  it('画面に戻った直後は、戻った時刻から数える', () => {
+    expect(connectionState({ ...base, waitFrom: 500_000 }, 500_000 + 1000).ok).toBe(true)
+  })
+  it('まだ読んでいないときは ok（読み込み中）', () => {
+    expect(connectionState(null, 0)).toEqual({ ok: true, lastOkAt: null })
+  })
+})
+
+describe('開始の指示が届かず失効した（2026-12-01）', () => {
+  it('10分の間だけ出す・計測中なら出さない・古い本体（項目なし）なら出さない', () => {
+    const st = { running: false, start_failed: { task: 'SPI', at: 1000 } }
+    expect(startFailedNotice(st, 1000 * 1000 + 60_000)).toEqual({ task: 'SPI' })
+    expect(startFailedNotice(st, 1000 * 1000 + START_FAILED_SHOW_MS + 1)).toBe(null)
+    expect(startFailedNotice({ ...st, running: true }, 1000 * 1000)).toBe(null)
+    expect(startFailedNotice({ running: false }, 0)).toBe(null)
   })
 })

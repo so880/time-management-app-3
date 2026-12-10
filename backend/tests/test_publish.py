@@ -74,6 +74,11 @@ def test_clean_files_pass(repo):
     "token = 'ntn_" + "A" * 40 + "'",
     "token = 'secret_" + "b" * 43 + "'",
     "key = 'AIza" + "c" * 35 + "'",
+    "TOKEN_PC = 'fcp_" + "d" * 43 + "'",
+    "TOKEN_PHONE = 'fcm_" + "e-_" * 14 + "x'",
+    "TOKEN_WIDGET = 'fcw_" + "F" * 43 + "'",
+    "https://docs.google.com/spreadsheets/d/" + "1aB_" * 10 + "/edit",
+    "cal = 'abc123" + "def" * 10 + "@group.calendar.google.com'",
 ])
 def test_token_shapes_are_found(repo, text):
     _, dst, _ = repo
@@ -118,6 +123,14 @@ def test_saved_values_are_read_as_json(repo):
     assert publish.scan([_put(dst, "c.md", "連絡先 someone@example.com")])
     # 文字として読めないファイルの中に値がそのまま入っていても見つける
     assert publish.scan([_put(dst, "d.png", b"\x89PNG\x00" + "someone@example.com".encode())])
+
+
+def test_pending_gas_token_inside_dict_is_checked(repo):
+    """入れ替えの途中の合言葉は {"value", "at"} の形で保存される（gcal_sync.rotate_token）。中の値も照らし合わせる"""
+    _, dst, db_file = repo
+    _save_settings(db_file, {"gas_token_pending": {"value": "Pend1ngT0kenValue", "at": "2026-12-03 10:00:00"}})
+    assert publish.saved_secrets() == ["Pend1ngT0kenValue"]
+    assert publish.scan([_put(dst, "e.txt", "x Pend1ngT0kenValue y")])
 
 
 def test_secret_keys_single_source():

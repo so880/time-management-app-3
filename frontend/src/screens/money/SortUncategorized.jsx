@@ -1,6 +1,6 @@
 // 💰 未分類（その他）の仕分け。MoneyIos.jsx から分けた（props・動作は同じ）
 import * as api from '../../api.js'
-import { errorText } from '../../lib/useAsyncAction.js'
+import { runAction } from '../../lib/useAsyncAction.js'
 import { yen } from './logic.js'
 import { ToolPanel } from './parts.jsx'
 
@@ -26,12 +26,10 @@ function SortUncategorized({ entries, cats, onChanged, showToast }) {
           <div className="sort-chips">
             {cats.filter((c) => c !== 'その他').map((c) => (
               <button key={c} type="button" className="sort-chip"
-                      onClick={async () => {
-                        try {
-                          await api.patchMoneyEntry(e.id, { category: c })
-                          onChanged()
-                        } catch (err) { showToast(errorText(err)) }
-                      }}>{c}</button>
+                      onClick={() => runAction(showToast, async () => {
+                        await api.patchMoneyEntry(e.id, { category: c })
+                        onChanged()
+                      })}>{c}</button>
             ))}
           </div>
         </div>

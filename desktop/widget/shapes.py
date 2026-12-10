@@ -34,13 +34,20 @@ EDGE_ROW_STAGGER_MS = 60
 EDGE_ROW_FADE_MS = 160
 
 
-def face_layout(shape, run, pill_need, time_w):
+def face_layout(shape, run, pill_need, time_w, tired_w=0.0):
     """形の中の配置（面の左上からの座標）。
-    run（0=止まっている〜1=記録中）で、細いバーは時間の欄が開いてカプセルが右へ寄る"""
+    run（0=止まっている〜1=記録中）で、細いバーは時間の欄が開いてカプセルが右へ寄る。
+    tired_w（「疲れた」のカプセルの幅）：記録中はカプセルの右に置き、そのぶんタスクのカプセルを縮める（2026-12-03）"""
     bw, bh = FACE_SIZE[shape]
     L = {"W": float(bw), "H": float(bh), "slot": 0.0}
+    run_c = max(0.0, min(1.0, run))
     if shape == "sheet":
-        L["pill"] = QRectF(16, 14, max(96.0, min(pill_need, bw - 16 - 16)), 28)
+        # 「疲れた」は丸いボタン（上端 42）のすぐ上なので、少し低く（22。タスクのカプセルと
+        # 縦の中央をそろえる）して間をあける
+        tw = tired_w * 22 / 28
+        room = (tw + 8) * run_c if tired_w else 0.0
+        L["pill"] = QRectF(16, 14, max(96.0, min(pill_need, bw - 16 - 16 - room)), 28)
+        L["tired"] = QRectF(bw - 16 - tw, 17, tw, 22)
         L["btn"] = QRectF(bw - 16 - 44, 42, 44, 44)
         L["time"] = (16.0, 64.0, 28.0, 34.0)      # 左, 縦の中央, 止まっている間の大きさ, 記録中の大きさ
         L["bar"] = (16.0, bw - 16.0, 95.0)
@@ -50,10 +57,15 @@ def face_layout(shape, run, pill_need, time_w):
         L["time"] = (50.0, 24.0, 17.0, 17.0)
         L["slot"] = (time_w + 12) * max(0.0, min(1.0, run))
         x = 48 + L["slot"]
-        L["pill"] = QRectF(x, 10, max(40.0, bw - 10 - x), 28)
+        room = (tired_w + 6) * run_c if tired_w else 0.0
+        L["pill"] = QRectF(x, 10, max(40.0, bw - 10 - x - room), 28)
+        L["tired"] = QRectF(bw - 10 - tired_w, 10, tired_w, 28)
         L["bar"] = (24.0, bw - 24.0, bh - 3.0)
     else:   # tile
-        L["pill"] = QRectF(12, 12, max(72.0, min(pill_need * 26 / 28, bw - 12 - 12)), 26)
+        tw = tired_w * 26 / 28
+        room = (tw + 6) * run_c if tired_w else 0.0
+        L["pill"] = QRectF(12, 12, max(72.0 - room, min(pill_need * 26 / 28, bw - 12 - 12 - room)), 26)
+        L["tired"] = QRectF(bw - 12 - tw, 12, tw, 26)
         L["time"] = (14.0, 70.0, 26.0, 30.0)
         L["cap"] = 96.0
         L["ring"] = QRectF(bw - 14 - 52, bh - 14 - 52, 52, 52)

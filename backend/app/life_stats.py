@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from . import clock, crud, models, policy, schemas
 from .database import get_db
 from .life_days import day_infos, is_day_off
-from .life_schedule import blocks_between
+from .life_days import blocks_between
 from .services import gate, quota
 
 router = APIRouter()
@@ -22,12 +22,14 @@ router = APIRouter()
 @router.get("/api/stats/recent")
 def stats_recent(days: int = 14, db: Session = Depends(get_db)):
     """📈 最近の傾向（ホームの折れ線グラフ用）。1日ごとに
-    勉強分・習慣の達成率・ノルマ達成・stop_all（緊急解除）の有無を返す。
+    勉強分（study_min＝数える分。計測した分は study_measured_min）・習慣の達成率（完了だけ。着手は数えない）・
+    ノルマ達成・stop_all（緊急解除）の有無を返す。
     gate_done はその日のノルマ（必須＋解放条件に入る習慣）が終わったか（解放判定と同じ判定。何も無い日は None）"""
     days = max(1, min(days, 60))
     today = clock.today()
     since = (today - timedelta(days=days - 1)).isoformat()
-    study = crud.study_minutes_by_day(db, since, today.isoformat())
+    study = crud.study_minutes_by_day(db, since, today.isoformat(), credited=True)   # 数える分（ホームと同じ）
+    measured = crud.study_minutes_by_day(db, since, today.isoformat())                # 計測した分（副の数字）
     qs = quota.quota_status_range(db, since, today.isoformat())
     stop_days = {str(x["ts"])[:10] for x in gate.unlock_request_dicts(db, since)}
     out = []
@@ -36,11 +38,13 @@ def stats_recent(days: int = 14, db: Session = Depends(get_db)):
         ds = d.isoformat()
         q = qs[ds]
         habits = q["habits"]
-        done = sum(1 for h in habits if h["checked"])
+        # 完了（full）だけを数える。着手（min）は達成率を満たさない（2026-11-08 依頼者の決定。習慣の一覧・ホームと同じ）
+        done = sum(1 for h in habits if h["done"])
         out.append({
             "date": ds,
             "label": clock.weekday_label(d),
             "study_min": study.get(ds, 0),
+            "study_measured_min": measured.get(ds, 0),
             "habit_rate": round(done / len(habits) * 100) if habits else None,
             "habit_done": done, "habit_due": len(habits),
             "gate_done": q["done"] if q["has_items"] else None,
@@ -54,7 +58,8 @@ def stats_recent(days: int = 14, db: Session = Depends(get_db)):
 # ---------- 📊 平均勉強時間（曜日別・平日/休日・月別） ----------
 @router.get("/api/stats/study_averages")
 def study_averages(days: int = 90, db: Session = Depends(get_db)):
-    """直近days日間の勉強時間を、曜日別・平日/休日別・月別の「1日平均」で返す。
+    """直近days日間の勉強時間（数える分＝席にいた時間。計測した分は measured_* に添える）を、
+    曜日別・平日/休日別・月別の「1日平均」で返す。
 
     平均は「勉強しなかった日も0分として含める」。
     休日 = 土日＋祝日＋振替で休日扱いの日（life_days.day_info。振替で平日の時間割になった日は平日）。
@@ -65,23 +70,31 @@ def study_averages(days: int = 90, db: Session = Depends(get_db)):
     since = today - timedelta(days=days - 1)
     first_month, _ = clock.month_range(_shift_month(today, -5))
     start = min(since, first_month)
-    # 日付ごとの勉強分数（数え方は crud.study_minutes_by_day に統一）。月別の分もまとめて1回で読む
-    per_day = crud.study_minutes_by_day(db, start.isoformat(), today.isoformat())
+    # 日付ごとの勉強分数（数える分＝ホームと同じ。数え方は crud.study_minutes_by_day に統一）。
+    # 計測した分は副の数字（measured_*）。月別の分もまとめて1回で読む
+    per_day = crud.study_minutes_by_day(db, start.isoformat(), today.isoformat(), credited=True)
+    per_day_measured = crud.study_minutes_by_day(db, start.isoformat(), today.isoformat())
     infos = day_infos(db, since.isoformat(), today.isoformat())
 
     wd_total = [0] * 7
+    wd_measured = [0] * 7
     wd_count = [0] * 7
     work_total = work_count = holi_total = holi_count = 0
+    work_measured = holi_measured = 0
     d = since
     while d <= today:
         m = per_day.get(d.isoformat(), 0)
+        mm = per_day_measured.get(d.isoformat(), 0)
         wd_total[d.weekday()] += m
+        wd_measured[d.weekday()] += mm
         wd_count[d.weekday()] += 1
         if is_day_off(infos[d.isoformat()]):
             holi_total += m
+            holi_measured += mm
             holi_count += 1
         else:
             work_total += m
+            work_measured += mm
             work_count += 1
         d += timedelta(days=1)
 
@@ -91,20 +104,24 @@ def study_averages(days: int = 90, db: Session = Depends(get_db)):
         ym = _shift_month(today, -k)
         first, last = clock.month_range(ym)
         total = sum(v for key, v in per_day.items() if key.startswith(ym))
+        total_measured = sum(v for key, v in per_day_measured.items() if key.startswith(ym))
         days_in = today.day if ym == today.strftime("%Y-%m") else (last - first).days + 1
         months.append({"ym": ym, "label": f"{first.month}月",
                        "avg": round(total / days_in) if days_in else 0,
-                       "total": total})
+                       "total": total, "measured_total": total_measured})
 
     return {
         "days": days,
         "weekday": [
             {"weekday": i, "label": clock.WEEKDAY_JA[i],
-             "avg": round(wd_total[i] / wd_count[i]) if wd_count[i] else 0}
+             "avg": round(wd_total[i] / wd_count[i]) if wd_count[i] else 0,
+             "measured_avg": round(wd_measured[i] / wd_count[i]) if wd_count[i] else 0}
             for i in range(7)
         ],
         "workday_avg": round(work_total / work_count) if work_count else 0,
         "holiday_avg": round(holi_total / holi_count) if holi_count else 0,
+        "workday_measured_avg": round(work_measured / work_count) if work_count else 0,
+        "holiday_measured_avg": round(holi_measured / holi_count) if holi_count else 0,
         "months": months,
     }
 
@@ -200,15 +217,18 @@ def _day_stats(data: _RangeData, date: str) -> dict:
         add(en.category, m)
         recorded_free += m
 
-    # 勉強アプリの記録
+    # 勉強アプリの記録。勉強時間（study_minutes）は数える分（席にいた時間。ホームと同じ crud.study_minutes の数え方）、
+    # 計測した分は study_measured_minutes（副の数字）。時間の使い方（categories・記録した時間）は計測した分のまま
     study_minutes = 0
+    study_measured = 0
     refresh_minutes = 0
     for r in data.logs.get(date, []):
         if r.minutes <= 0:
             continue
         if crud.is_study_category(r.category):
             add("勉強", r.minutes)
-            study_minutes += r.minutes
+            study_measured += r.minutes
+            study_minutes += r.minutes if r.credited_minutes is None else r.credited_minutes
             recorded_free += r.minutes
         elif crud.is_refresh_category(r.category):
             add("気分転換", r.minutes)
@@ -239,6 +259,7 @@ def _day_stats(data: _RangeData, date: str) -> dict:
         "recorded_free_minutes": min(recorded_free, free) if free else recorded_free,
         "unrecorded_minutes": unrecorded,
         "study_minutes": study_minutes,
+        "study_measured_minutes": study_measured,
         "refresh_minutes": refresh_minutes,
         "pc_total_minutes": pc_total,
         "pc_apps": sorted(
@@ -316,7 +337,8 @@ def week_summary(date: schemas.DateStr, db: Session = Depends(get_db)):
         "money_by_category": sorted(
             [{"category": c, "amount": a} for c, a in money_by_cat.items()],
             key=lambda x: -x["amount"])[:6],
-        "study_total": sum(x["study_minutes"] for x in days),
+        "study_total": sum(x["study_minutes"] for x in days),                     # 数える分
+        "study_measured_total": sum(x["study_measured_minutes"] for x in days),   # 計測した分
         "pc_apps": sorted(
             [{"app": a, "minutes": m} for a, m in pc_apps.items()],
             key=lambda x: -x["minutes"])[:8],

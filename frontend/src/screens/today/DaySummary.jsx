@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
 import * as api from '../../api.js'
 import { fmtHM, fmtMinJa, hmToMin } from '../../lib/format.js'
 import { isPlan, isRecord, itemSpans } from '../../lib/schedule.js'
-import { errorText } from '../../lib/useAsyncAction.js'
+import { runAction } from '../../lib/useAsyncAction.js'
 import { gateProgress } from '../home/unlockConds.js'
 import { Capsule, Group, Note, Row } from '../shared/parts.jsx'
 
@@ -85,14 +85,13 @@ function RulesGroup({ rules, stats, onSave, showToast }) {
   const [max, setMax] = useState(120)
   const add = async () => {
     if (kind !== 'money_day' && !key) return
-    try {
+    await runAction(showToast, async () => {
       await onSave([...rules, { kind, key: kind === 'money_day' ? '支出' : key, max_minutes: max }])
-      showToast('上限を追加しました')
       setOpen(false)
-    } catch (err) { showToast(errorText(err)) }
+    }, '上限を追加しました')
   }
   const remove = async (i) => {
-    try { await onSave(rules.filter((_, j) => j !== i)) } catch (err) { showToast(errorText(err)) }
+    await runAction(showToast, () => onSave(rules.filter((_, j) => j !== i)))
   }
   // 行の key：中身から作る（同じ中身が 2 つあれば 2 つ目に番号）。削除で行がずれても別の行と取り違えない
   const seen = {}
@@ -159,10 +158,12 @@ export default function DaySummary({ ctx, wide }) {
   const results = t ? checkRules(rules, t) : []
   const saveRules = async (next) => onSettingsChange(await api.updateSettings({ life_rules: next }))
 
-  // 1) 勉強した時間（前の日と比べる）
+  // 1) 勉強した時間（前の日と比べる）。数える分（席にいた時間。ホームの「今日」と同じ）。計測した分は副に添える
   const study = t?.study_minutes ?? 0
+  const studyMeasured = t?.study_measured_minutes ?? study
   const diff = study - (y?.study_minutes ?? 0)
-  const studyS = !t ? '' : diff === 0 ? '前の日と同じ' : `前の日より ${fmtMinJa(Math.abs(diff))} ${diff > 0 ? '多い' : '少ない'}`
+  const studyS = !t ? '' : [diff === 0 ? '前の日と同じ' : `前の日より ${fmtMinJa(Math.abs(diff))} ${diff > 0 ? '多い' : '少ない'}`,
+    studyMeasured !== study ? `計測 ${fmtMinJa(studyMeasured)}` : ''].filter(Boolean).join('・')
 
   // 2) 空き時間（今日はこのあと残っている分）
   const leftFree = m.gaps.reduce((a, g) => a + Math.max(0, g.e - Math.max(g.s, nowMin)), 0)
@@ -206,7 +207,7 @@ export default function DaySummary({ ctx, wide }) {
   const money = t?.money
 
   const stats = [
-    { k: isToday ? '今日の勉強' : '勉強した時間', v: fmtMinJa(study), s: studyS },
+    { k: isToday ? '今日の勉強（席にいた時間）' : '勉強した時間（席にいた時間）', v: fmtMinJa(study), s: studyS },
     isToday
       ? { k: 'このあとの空き時間', v: fmtMinJa(leftFree), s: `今日の空き 合計 ${fmtMinJa(m.freeTotal)}` }
       : { k: '空き時間', v: fmtMinJa(m.freeTotal), s: `${m.gaps.length}つ・${fmtHM(m.wake)}〜${fmtHM(m.bed % 1440)} のうち` },

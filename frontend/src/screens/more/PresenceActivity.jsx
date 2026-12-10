@@ -1,10 +1,12 @@
 // 📷 勉強ではない状態の判定（2026-11-11 依頼者の承認）：小窓のタイマーの間だけ、カメラの数値から
 // 「明らかにスマホを触っている」「大きくリクライニングしている」を判定する。迷うときは勉強として数える。画像は保存しない。
 // 段階：評価（ラベルを選んで数値を記録）→ 記録だけ（判定を記録し、小窓で答えを聞く）→ 本番（本人が押したときだけ）
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { useAlive } from '../../lib/useAlive.js'
 import * as api from '../../api.js'
 import { usePolling } from '../../lib/usePolling.js'
 import { errorText } from '../../lib/useAsyncAction.js'
+import { confirmDialog } from '../../lib/confirm.js'
 import {
   STAGES, VERDICT_COLS, accuracyText, elapsedText, eventText, falseText, foundText, matrixRows, stageActions,
   thresholdText,
@@ -39,11 +41,7 @@ function PresenceActivity({ showToast }) {
   const [sug, setSug] = useState(null)
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => { alive.current = false }
-  }, [])
+  const alive = useAlive()
 
   const load = useCallback(async () => {
     try {
@@ -51,7 +49,7 @@ function PresenceActivity({ showToast }) {
       if (!alive.current) return
       setSt(s); setReport(r)
     } catch { /* 次の読み込みで直る */ }
-  }, [])
+  }, [alive])
   usePolling(load, 15000, [load])
 
   // 評価：ラベルを選んでいる間、2秒ごとに本体へ送る（画面を離れたら止める）
@@ -71,14 +69,14 @@ function PresenceActivity({ showToast }) {
       clearInterval(t)
       api.setActivityEval('').catch(() => { /* 本体が15秒で止める */ })
     }
-  }, [label, showToast])
+  }, [label, showToast, alive])
 
   const act = async (fn, done) => {
     setBusy(true)
     try { await done(await fn()) } catch (e) { showToast?.(errorText(e)) } finally { if (alive.current) setBusy(false) }
   }
-  const changeStage = (a) => {
-    if (a.confirm && !window.confirm(a.confirm)) return
+  const changeStage = async (a) => {
+    if (a.confirm && !(await confirmDialog(a.confirm))) return
     act(() => api.setActivityStage(a.to), async (r) => {
       showToast?.(r.pending ? `明日（${r.stage.since}）から「${STAGES.find((s) => s.key === a.to)?.name}」になります` : `「${r.stage.stage_label}」にしました`)
       setSt(r)

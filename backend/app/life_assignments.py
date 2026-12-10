@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import clock, crud, models, notion_sync, schemas
+from . import clock, crud, models, schemas
 from .services import assignments
 from .database import get_db
 
@@ -312,13 +312,9 @@ def update_assignment(assignment_id: int, body: AssignmentBody, db: Session = De
 
 @router.delete("/api/assignments/{assignment_id}")
 def delete_assignment(assignment_id: int, db: Session = Depends(get_db)):
+    # Notion の取り込みは止めた（2026-12-03 依頼者の決定 6）ので、Notion から入った項目もアプリの項目と同じく消せる
+    # （消しても次の取り込みで戻らない。点検 7）
     row = db.get(models.Assignment, assignment_id)
-    if row is not None and is_notion(row):
-        if row.external_id not in notion_sync.missing_page_ids(db):
-            # Notion にまだある項目は、消しても次の取り込みでまた入るため。Notion で消すか「抽選」を外す。
-            # Notion で消えた項目（抽選から外れている）はここで消せる
-            raise HTTPException(status_code=409,
-                                detail="Notion の項目はアプリでは消せません。Notion で削除するか、「抽選」を外してください")
     if row is not None:
         db.delete(row)
         db.commit()

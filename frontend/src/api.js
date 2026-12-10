@@ -92,7 +92,11 @@ export const getGameStatus = () => request('/api/game/status')
 
 // ---------- ルーレット ----------
 export const rollRoulette = () => post('/api/roulette/roll')
-export const chooseTask = (category, task) => post('/api/roulette/choose', { category, task })
+// いま回したら出る段と候補（読むだけ。ホームの「次の1つ」）
+export const getRoulettePool = () => request('/api/roulette/pool')
+// sheetTaskId：シートの行から始めたとき（記録をそのやることに結び付ける）
+export const chooseTask = (category, task, sheetTaskId = '') =>
+  post('/api/roulette/choose', { category, task, ...(sheetTaskId ? { sheet_task_id: sheetTaskId } : {}) })
 
 // ---------- 集中モード ----------
 export const finishTask = () => post('/api/task/finish')
@@ -141,7 +145,7 @@ export const getCurrentHabit = () => request('/api/todo/current_habit')
 
 // ---------- 制限（サイト・ゲーム）と解除 ----------
 export const getGateStatus = () => request('/api/gate/status')
-// 制限などの決まりの一覧（ゲームの時間帯・特例の種類など。古い本体には無い＝ 404）
+// 制限などの決まりの一覧（ゲームの時間帯・特例の種類など。読めないときは lib/constants.js の予備の値）
 export const getPolicy = () => request('/api/policy')
 // 解除の申請（AI 審査。最大 1 分ほどかかる）・履歴・ブロックの記録
 export const requestUnlock = (reason, start, end) =>
@@ -156,6 +160,8 @@ export const setGateConfig = (body) => post('/api/gate/config', body)
 
 // ---------- 小窓（quick_widget） ----------
 export const getWidgetStatus = () => request('/api/widget/status')
+// 計測中の「計測 ○分／数えた ○分」と、いま数えているか（lib/timerLive.js）
+export const getTimerLive = () => request('/api/timer/live')
 export const showWidget = () => post('/api/widget/show')
 // 小窓にタスク名を渡してタイマーを開始させる（閉じていれば起動して最初の ping で指示）
 // 開始・停止を頼んだあとは、計測状態をすぐ読み直してもらう（lib/widgetStatus.js が 'fc-widget-changed' を聞く）
@@ -264,6 +270,8 @@ export const syncGoogleCalendar = () => post('/api/gcal/sync', undefined, LONG)
 // Googleメインカレンダーの読み取り（表示専用。5分ごとに自動でも行われる）
 export const pullGoogleCalendar = () => post('/api/gcal/pull', undefined, LONG)
 export const getGoogleSyncStatus = () => request('/api/gcal/status')
+// PC の合言葉を新しくする（本体が作って Apps Script と入れ替える。値は返らない。制限中は 423）
+export const rotateGasToken = () => post('/api/gcal/token_rotate', undefined, LONG)
 export const importPhoneRecords = () => post('/api/gcal/import_phone', undefined, LONG)
 
 // ---------- 金銭管理（マネー） ----------
@@ -323,3 +331,34 @@ export const setNotionConfig = (body) => post('/api/notion/config', body)
 export const getNotionDatabases = () => request('/api/notion/databases', LONG)
 export const syncNotion = () => post('/api/notion/sync', undefined, LONG)
 export const linkNotionPage = (pageId, asgId) => post('/api/notion/link', { page_id: pageId, asg_id: asgId })
+
+// ---------- シート（Google スプレッドシート。backend/app/sheet_api.py。2026-12-03 第2段階） ----------
+// 読むのは本体の写し（Apps Script は呼ばない）。書く口は PC の中からだけ（スマホのホームからは 403）
+const sheetChanged = (r) => { window.dispatchEvent(new Event('fc-sheet-changed')); return r }
+export const getSheetView = () => request('/api/sheet/view')
+export const refreshSheet = () => post('/api/sheet/refresh', undefined, LONG)
+export const getSheetCompletePreview = (id) => request(`/api/sheet/complete_preview/${enc(id)}`)
+export const completeSheetTask = (id, minutes, review) =>
+  post('/api/sheet/complete', { id, minutes, review }, LONG).then(sheetChanged)
+export const clearSheetPending = (id) => post('/api/sheet/pending_clear', { id }, LONG).then(sheetChanged)
+export const addSheetMemo = (text) => post('/api/sheet/memo', { text }, LONG).then(sheetChanged)
+export const getSheetLinkable = () => request('/api/sheet/linkable')
+export const linkSheetLog = (logId, taskId) => post('/api/sheet/link', { log_id: logId, task_id: taskId }).then(sheetChanged)
+export const answerSheetAsk = (id, answer) => post('/api/sheet/ask', { id, answer }).then(sheetChanged)
+export const resolveSheet = (kind, key, answer) => post('/api/sheet/resolve', { kind, key: String(key), answer }).then(sheetChanged)
+export const getSheetTaskTime = (id) => request(`/api/sheet/task/${enc(id)}/time`)
+export const setSheetCap = (minutes) => put('/api/sheet/cap', { minutes }, LONG).then(sheetChanged)
+// シートのやることを小窓のタイマーで始める（計測をそのやることに結び付ける）
+export const startSheetTimer = (task, sheetTaskId) =>
+  post('/api/widget/start', { task, sheet_task_id: sheetTaskId }).then(widgetChanged)
+
+// ---------- 疲れた（記録だけ。backend/app/widget_api.py の POST・fatigue_api.py） ----------
+export const markFatigue = () => post('/api/fatigue')
+export const deleteFatigue = (id) => del(`/api/fatigue/${enc(id)}`)
+export const getFatigue = (days) => request(`/api/fatigue${query({ days })}`)
+
+// ---------- 操作の記録（UX ログ。記録そのものは lib/uxlog.js が api.js を通さずに送る） ----------
+export const getUxConfig = () => request('/api/ux/config')
+export const setUxConfig = (enabled) => put('/api/ux/config', { enabled })
+export const getUxReport = (days = 7) => request(`/api/ux/report${query({ days })}`)
+export const deleteUxLogs = () => del('/api/ux/events')

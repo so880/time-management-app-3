@@ -9,6 +9,8 @@ import * as api from '../api.js'
 import { habitNeedMinutes } from '../lib/constants.js'
 import { useAsyncAction } from '../lib/useAsyncAction.js'
 import { stripPhone, useLiveSeconds, useStopNotice, useWidgetStatus } from '../lib/widgetStatus.js'
+import { habitLockMinutes, liveCounts, useTimerLive } from '../lib/timerLive.js'
+import CountedLive from '../components/CountedLive.jsx'
 
 function HabitLock({ info, onChanged, showToast }) {
   const h = info.habit
@@ -30,9 +32,16 @@ function HabitLock({ info, onChanged, showToast }) {
   // 分が変わったときだけ判定する。ほかのタスクの計測は数えない
   const running = !!widget?.running && stripPhone(widget?.task) === h.title
   // 完了は今日の合計（本体の done_minutes＝記録済みの分のうち数える分：ふつうの習慣は席にいた時間）
-  // ＋いまの計測の分で決まる（2026-11-08 依頼者の決定。数えるかどうかは本体が判定する）
-  const before = typeof h.done_minutes === 'number' ? h.done_minutes : 0
-  const wMin = running ? before + Math.floor(liveSec / 60) : -1
+  // ＋いまの計測の今日の分で決まる（2026-11-08 依頼者の決定。数えるかどうかは本体が判定する）。
+  // バーと「今日の合計」も完了の判定と同じ数で進める：ふつうの習慣は席にいた時間（本体の /api/timer/live）、
+  // timer_only の習慣（画角外・カメラ停止）はタイマーの分（2026-12-01。計測した分で進んで「終わったのに完了にならない」と見えていた）
+  const before = h.done_minutes ?? 0
+  const timerOnly = !!info.timer_only
+  const live = useTimerLive(running)
+  const nowMs = Date.now()
+  const counts = liveCounts(live, liveSec, nowMs)
+  const totalMin = habitLockMinutes({ before, timerOnly, counts, running, liveSec, nowMs })
+  const wMin = running ? totalMin : -1
   useEffect(() => {
     const { minutes, onChanged: changed } = latest.current
     if (wMin >= 0 && wMin >= (minutes ?? need)) changed?.()
@@ -41,11 +50,11 @@ function HabitLock({ info, onChanged, showToast }) {
   // 小窓に開始・終了を頼む。本体の返事を待ってから知らせ、ロックの状態を読み直す
   const run = (fn, msg) => runAction(async () => { await fn(); onChanged?.() }, msg)
 
-  const elapsedMin = before + (running ? Math.floor(liveSec / 60) : 0)   // 今日の合計（いまの計測はまだ判定前）
+  const elapsedMin = totalMin   // 今日の合計（完了の判定と同じ数）
   const offCamera = !!info.off_camera
   const pr = info.presence   // 在席判定がオンで、ふつうの習慣のときだけ入る（本体の services/presence.status_now）
   const counted = pr ? '（席にいた時間）' : ''
-  const left = Math.max(0, need - before)
+  const left = Math.max(0, need - elapsedMin)
 
   return (
     <div className="habit-lock">
@@ -60,8 +69,9 @@ function HabitLock({ info, onChanged, showToast }) {
 
         {running ? (
           <div className="habit-lock-run">
-            ⏱ 計測中・今日の合計 {elapsedMin} 分 / {need} 分
+            ⏱ 計測中・今日の合計 {elapsedMin} 分 / {need} 分{counted}
             <div className="habit-lock-bar"><div style={{ width: `${Math.min(100, elapsedMin / need * 100)}%` }} /></div>
+            {!timerOnly && <CountedLive counts={counts} />}
             <div className="caption">
               {pr
                 ? `今日あと${left}分（席にいた時間）。カメラで席にいた分だけを数え、${need}分に達すると自動で完了になります`

@@ -1,7 +1,7 @@
 // 💰 Amazon 注文の突き合わせ。MoneyIos.jsx から分けた（props・動作は同じ）
 import { useState } from 'react'
 import * as api from '../../api.js'
-import { errorText } from '../../lib/useAsyncAction.js'
+import { runAction } from '../../lib/useAsyncAction.js'
 import { yen } from './logic.js'
 import { matchAmazonOrders, parseAmazonOrders, suggestAmazonCategory } from './amazon.js'
 import { confirmDialog } from '../../lib/confirm.js'
@@ -77,11 +77,11 @@ function AmazonMatch({ entries, cats, onChanged, showToast }) {
         <button type="button" className="small" onClick={analyze}>🔍 解析して突き合わせ</button>
         <button type="button" className="small" onClick={async () => {
           if (!await confirmDialog('突き合わせで付けた商品名・カテゴリをすべて取り消して「AMAZON.CO.JP／その他」に戻します。金額と日付は残ります。よろしいですか？')) return
-          try {
+          await runAction(showToast, async () => {
             const r = await api.resetAmazonEnrichment()
             onChanged()
-            showToast(`↩ ${r.reset}件のAmazon記録を元に戻しました`)
-          } catch (e) { showToast(errorText(e)) }
+            return r
+          }, (r) => `↩ ${r.reset}件のAmazon記録を元に戻しました`)
         }}>↩ 突き合わせを全部取り消す</button>
       </div>
 

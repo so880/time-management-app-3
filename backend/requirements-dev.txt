@@ -3,3 +3,4 @@
 -r requirements.txt
 pytest==9.1.1
 pyflakes==4.1.0
+ruff==0.17.6

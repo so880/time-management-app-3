@@ -1,9 +1,6 @@
 // ホーム以外のタブで使う線のアイコン。ホームのアイコン（screens/home/icons.jsx）と同じ描き方
 // 画面の部品には絵文字を使わない（docs/DESIGN.md）
-export {
-  IconCheck, IconChevronDown, IconChevronRight, IconDice, IconLock, IconLockOpen, IconPlay, IconPlus,
-  IconSparkles, IconWindow, IconXmark,
-} from '../home/icons.jsx'
+export { IconChevronDown, IconChevronRight, IconPlus, IconSparkles } from '../home/icons.jsx'
 import { base } from '../home/icons.jsx'
 
 export const IconChevronLeft = (p) => <svg {...base} {...p}><path d="M14.5 6l-6 6 6 6" /></svg>

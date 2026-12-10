@@ -235,7 +235,7 @@ body .sft button.dsm-link.plain { --b-fg: var(--label-2); }
 .rcd-line { position: absolute; left: 0; right: 0; border-top: 0.5px solid var(--separator); opacity: 0.6; }
 .rcd-bar { position: absolute; left: 0; width: 6px; border-radius: 3px; background: var(--c); }
 .rcd-bar.faint { background: transparent; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent); }
-.rcd-lbl { position: absolute; left: 14px; right: 0; height: 18px; display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-footnote); line-height: 18px; color: var(--label); white-space: nowrap; overflow: hidden; }
+.rcd-lbl { position: absolute; left: 14px; height: 18px; display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-footnote); line-height: 18px; color: var(--label); white-space: nowrap; overflow: hidden; }
 .rcd-lbl em { font-style: normal; color: var(--tl-sub); flex: 0 0 auto; }
 .rcd-lbl i { font-style: normal; color: var(--tl-sub); flex: 0 0 auto; }
 .rcd-lbl.faint { color: var(--tl-sub); }

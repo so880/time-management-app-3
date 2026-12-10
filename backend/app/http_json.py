@@ -51,7 +51,3 @@ def request(method: str, url: str, body=None, headers: dict | None = None,
 
 def post(url: str, body, headers: dict | None = None, timeout: float = DEFAULT_TIMEOUT) -> Any:
     return request("POST", url, body, headers, timeout)
-
-
-def get(url: str, headers: dict | None = None, timeout: float = DEFAULT_TIMEOUT) -> Any:
-    return request("GET", url, None, headers, timeout)

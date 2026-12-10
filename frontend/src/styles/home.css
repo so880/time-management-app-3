@@ -122,14 +122,6 @@ label.hm-row { cursor: pointer; margin: 0; }
 .hm-row.is-empty { color: var(--label-2); }
 .hm-row.is-done .hm-row-title { color: var(--label-2); }
 .hm-row.is-past .hm-row-title { color: var(--label-2); }
-/* 行がスワイプの入れ物（SwipeRow.jsx）に入っているとき：押したときの色と、入れ物の間の区切り線 */
-.hd-swipe-front > .hm-row { transition: background-color 0.25s ease; }
-.hd-swipe-front > .hm-row:active { background: var(--row-press); transition-duration: 0s; }
-/* 区切り線（行がスワイプの入れ物に入っているので、入れ物の間に引く） */
-.hm-group > .hd-swipe + .hd-swipe::before, .hm-group > .hm-row + .hd-swipe::before, .hm-group > .hd-swipe + .hm-row::before {
-  content: ""; position: absolute; top: 0; right: 0; left: 56px; z-index: 1;
-  border-top: 0.5px solid var(--separator);
-}
 /* ホームの「予定を足す」の行は少し高く */
 .home.hm .hds-add .hm-row { min-height: 52px; }
 

@@ -1,4 +1,6 @@
-"""時間割（曜日別の繰り返し予定）・休講・曜日振替の API と、「その日の時間割」の共通の計算（blocks_for）。"""
+"""時間割（曜日別の繰り返し予定）・休講・曜日振替の API。
+「その日の時間割」の共通の計算（blocks_between・blocks_for・schedule_dict）は life_days にある
+（API を持たないので services からも読める。2026-12-01）。"""
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import models, schemas
 from .database import get_db
-from .life_days import HABIT_CAT, day_info, day_infos
+from .life_days import day_info, schedule_dict
 
 router = APIRouter()
 
@@ -33,46 +35,6 @@ class OverrideBody(BaseModel):
     date: schemas.DateStr                       # "YYYY-MM-DD"
     mode: Literal["holiday", "weekday", "clear"]  # clear=振替を取り消す
     weekday: schemas.Weekday | None = None
-
-
-# ---------- 変換 ----------
-def schedule_dict(r: models.ScheduleBlock) -> dict:
-    return {"id": r.id, "weekday": r.weekday, "start": r.start, "end": r.end,
-            "title": r.title, "category": r.category, "enabled": r.enabled,
-            "room": r.room or ""}
-
-
-# ---------- その日の時間割（共通の計算） ----------
-def blocks_between(db: Session, start: str, end: str, category: str | None = None,
-                   infos: dict | None = None) -> dict[str, list[dict]]:
-    """start〜end の各日の時間割 {日付: [schedule_dict ＋ "cancelled"]}（開始の早い順）。
-    - 実効曜日（祝日・振替を反映：life_days.day_info）の有効なブロックだけ
-    - 習慣（category=習慣）の古いブロックは含めない（習慣は todo_items から：life_habits.habit_blocks_for）
-    - category を指定すればそのカテゴリだけ（"大学" など）
-    - 休講の日は "cancelled": True を付ける（消さない。表示の側で選ぶ）
-    時間割・休講・振替はまとめて読む（日数ぶん問い合わせない）"""
-    infos = infos or day_infos(db, start, end)
-    q = select(models.ScheduleBlock).where(models.ScheduleBlock.enabled == True,  # noqa: E712
-                                           models.ScheduleBlock.category != HABIT_CAT)
-    if category is not None:
-        q = q.where(models.ScheduleBlock.category == category)
-    by_wd: dict[int, list] = {}
-    for b in db.execute(q.order_by(models.ScheduleBlock.start, models.ScheduleBlock.id)).scalars().all():
-        by_wd.setdefault(b.weekday, []).append(b)
-    cancelled: dict[str, set] = {}
-    for c in db.execute(select(models.ScheduleCancellation).where(
-            models.ScheduleCancellation.date >= start, models.ScheduleCancellation.date <= end)).scalars().all():
-        cancelled.setdefault(c.date, set()).add(c.block_id)
-    out = {}
-    for day, info in infos.items():
-        out[day] = [{**schedule_dict(b), "cancelled": b.id in cancelled.get(day, set())}
-                    for b in by_wd.get(info["effective_weekday"], [])]
-    return out
-
-
-def blocks_for(db: Session, day: str, category: str | None = None) -> list[dict]:
-    """その日の時間割（blocks_between の1日分）"""
-    return blocks_between(db, day, day, category)[day]
 
 
 # ---------- 時間割（繰り返し予定） ----------

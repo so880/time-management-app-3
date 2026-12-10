@@ -10,6 +10,8 @@
   AUTOTIMER_PHONE_STOP_MIN 分続いた・深くもたれた姿勢と判定された・ゲームを開いた・動画サイトを開いた・PC の様子が分からない。
   区間は集中が切れ始めた時刻まで（スマホ・離席の分、ゲーム・動画サイトを開いた後は入れない）
 - 手のタイマー（小窓・アプリの集中モード）は、ゲームを開いたら止める。動画サイトでは止めない。
+  席にいない（A）分が AUTOTIMER_AWAY_STOP_MIN 分続いたときも、離れた時刻までを記録して止める（2026-12-01 依頼者の決定。
+  カメラ停止・カメラが使えない・暗い・在席判定オフの日・タイマーだけで数える習慣では止めない：_camera_judges）。
   止めた手のタイマーは尋ねずに、最後に「ゲームなし」と分かった時刻（cut_at）までの分を記録する
   （小窓は項目を選んでいればその項目、選んでいなければ「勉強」。2026-11-22 依頼者の希望）
 - 止めた自動の計測は「保留」：本人が「何をしていましたか」に答えるまで何にも数えない（解放の判定にも入らない）。
@@ -38,7 +40,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import clock, crud, models, policy, sessions, widget_sessions
-from . import activity, gate, presence, quota
+from . import activity, gate, habit_options, presence, quota
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +106,8 @@ class TimerView:
     stopped_at: float | None = None     # 小窓が最後に止まった時刻（本体の時計）
     focus_started_at: float | None = None   # アプリの集中モードを始めた時刻（動いていなければ None）
     phone_running: bool = False         # iPhone のタイマーが動いている
+    task: str = ""                      # 小窓の手のタイマーの項目（自動の計測・止まっているときは空）
+    focus_task: str = ""                # アプリの集中モードの項目
 
 
 # ---------- 設定・保存 ----------
@@ -299,6 +303,50 @@ def _activity_stop(start: float, last_min: int) -> tuple[float, str] | None:
     return None
 
 
+def _absent_stop(db: Session, start: float, last_min: int) -> float | None:
+    """手のタイマー（2026-12-01 依頼者の決定）：席にいない（A）分が AUTOTIMER_AWAY_STOP_MIN 分続いたら、
+    その最初の分の始め（ここまでを記録する）。自動のタイマーと同じ分数・同じ区切り方。
+    ただし数えるのは A（カメラが顔を見なかった）だけ：カメラ停止・カメラが使えない（N）・暗い（D）は離席と判定できず、
+    勉強ではない状態（X）・写真の疑いはそれぞれの決まりがあるので、ここでは止めない（続いた A の列も切れる）"""
+    first = int(start // 60)
+    if last_min < first:
+        return None
+    run: list[int] = []
+    for m, st, _live in presence.minute_states(db, first, last_min):
+        if st != "A":
+            run = []
+            continue
+        run.append(m)
+        if len(run) >= policy.AUTOTIMER_AWAY_STOP_MIN:
+            return max(start, run[0] * 60.0)
+    return None
+
+
+def _new_minute(kind: str, started_at: float, last_min: int) -> bool:
+    """その計測について、判定の出そろった最後の分が前に調べたときから進んだか（進んでいれば覚えて True）"""
+    key = (kind, float(started_at))
+    seen = _mem.setdefault("away_checked", {})
+    if seen.get(key) == last_min:
+        return False
+    if len(seen) > 20:
+        seen.clear()
+    seen[key] = last_min
+    return True
+
+
+def _camera_judges(db: Session, settings: dict, task: str, day: str) -> bool:
+    """その日・その項目の手のタイマーを、カメラの判定（席にいない）で止めてよいか。
+    在席判定がオフの日は判定が無いので止めない。タイマーだけで数える習慣（画角外・カメラ停止・記録だけ）は
+    カメラに映らないのが前提なので止めない（試運転の日は止める：自動のタイマーと同じくカメラの判定で動く）"""
+    if not presence.enabled_on(settings, day):
+        return False
+    name = (task or "").strip()
+    for it in quota.habits_for_date(db, day):
+        if it.title == name and habit_options.timer_only(settings, it, day):
+            return False
+    return True
+
+
 def _guard(db: Session, view: TimerView, now_ts: float) -> float:
     """自動の区間を始めてよい最も早い時刻＝直前の計測（手のタイマー・アプリの計測・前の自動の計測）が終わった時刻"""
     out = max(float(_mem["last_end"] or 0.0), widget_sessions.last_seen(db))
@@ -339,8 +387,8 @@ def _expire(today: str, now_ts: float) -> bool:
 
 
 def _log(now_ts: float, text: str, *args) -> None:
-    """止めた理由・始めた時刻・保留を作ったか捨てたかを backend.log に1行で残す（warning の水準。backend.log の行には
-    時刻が付かないので、本体の時計の時刻を文に入れる）。画像・タイトル・個人の内容は書かない"""
+    """止めた理由・始めた時刻・保留を作ったか捨てたかを backend.log に1行で残す（warning の水準。行の頭の時刻（applog）は
+    書いた時刻なので、判断に使った本体の時計の時刻も文に入れる。findstr で日付から探せる）。画像・タイトル・個人の内容は書かない"""
     logger.warning("自動のタイマー %s " + text, datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S"), *args)
 
 
@@ -378,6 +426,18 @@ def _finish(db: Session, end: float, reason: str, now_ts: float) -> tuple[dict |
     _log(now_ts, "止めました：%s（%s〜%s・%d分）→ 保留にせず捨てました：%s（番号 %s）", label, _hm(start), _hm(end),
          minutes, why, sess["id"])
     return None, f"自動の計測を止めました（{label}）。{why}、数えません"
+
+
+def measured_intervals(db: Session, now_ts: float | None = None) -> list[tuple[float, float]]:
+    """自動のタイマーが計測した区間（いま動いているもの・保留・答えたものすべて）[(始め, 終わり)]。
+    iPhone のタイマーの記録が PC の計測と重なった分を数えないのに使う（services/pc_timers）"""
+    now_ts = clock.timestamp() if now_ts is None else now_ts
+    with _lock:
+        _load(db, now_ts)
+        out = [(float(p["start"]), float(p["end"])) for p in _mem["pending"]]
+        if _mem["session"] is not None:
+            out.append((float(_mem["session"]["start"]), now_ts))
+    return out
 
 
 def covers(ts: float) -> bool:
@@ -425,6 +485,28 @@ def tick(db: Session, view: TimerView, now_ts: float | None = None) -> list[dict
             if _mem["focus_stopped_for"] != view.focus_started_at:
                 _mem["focus_stopped_for"] = view.focus_started_at
                 acts.append({"do": "stop_focus", "reason": "game"})
+
+        # 手のタイマーは、席にいない分が続いたら止める（2026-12-01 依頼者の決定。2026-11-19 の「離席では止めない」を
+        # 置き換える）。離れた時刻（cut_at）までを尋ねずに記録する。戻ったら同じ項目を続きから始められる（resume）
+        # 判定の出そろった分が増えたときだけ調べる（5秒ごとに8時間ぶんの判定を読み直さない。2026-12-01）
+        last_min = _last_complete_min(now_ts)
+        if (view.alive and view.running and not view.auto_id and view.started_at
+                and _mem["manual_stopped_for"] != view.started_at
+                and _new_minute("manual", view.started_at, last_min)
+                and _camera_judges(db, settings, view.task, today)):
+            cut = _absent_stop(db, float(view.started_at), last_min)
+            if cut is not None:
+                _mem["manual_stopped_for"] = view.started_at
+                acts.append({"do": "stop_manual", "reason": "away", "cut_at": cut, "resume": True})
+                _log(now_ts, "席を離れたので手のタイマーを止めます（%s〜%s を尋ねずに記録）", _hm(view.started_at), _hm(cut))
+        if (view.focus_started_at and _mem["focus_stopped_for"] != view.focus_started_at
+                and _new_minute("focus", view.focus_started_at, last_min)
+                and _camera_judges(db, settings, view.focus_task, today)):
+            cut = _absent_stop(db, float(view.focus_started_at), last_min)
+            if cut is not None:
+                _mem["focus_stopped_for"] = view.focus_started_at
+                acts.append({"do": "stop_focus", "reason": "away", "cut_at": cut})
+                _log(now_ts, "席を離れたので集中モードを終えます（%s〜%s を記録）", _hm(view.focus_started_at), _hm(cut))
 
         if _mem["session"] is not None:
             acts += _tick_session(db, view, settings, on, now_ts)
@@ -521,8 +603,10 @@ def _maybe_start(db: Session, view: TimerView, settings: dict, on: bool, now_ts:
         return no("小窓が閉じています")
     if not view.supports_auto:
         return no("小窓が古い版です（restart_all で新しくしてください）")
-    if view.running or view.awaiting:
-        return no("タイマーが動いています")
+    if view.awaiting:
+        return no("小窓で「何をやった？」の選択を待っています（選ぶと、自動で始められるようになります）")
+    if view.running:
+        return no("自動の計測が動いています" if view.auto_id else f"小窓のタイマーで「{view.task or 'タスク未選択'}」を計測中です")
     if view.focus_started_at:
         return no("アプリで計測中です")
     if view.phone_running:
@@ -655,8 +739,9 @@ def answer(db: Session, pid: str, choice: str, habit: str = "", now: datetime | 
             if credited > 0:
                 content = habit if choice == "habit" else STUDY_CONTENT
                 note = f"⏱ 自動で計測（{_hm(a)}〜{_hm(b)}。席にいた分だけを記録）"
+                # シートのやることには結び付けない（あとで「このやることに付ける」：2026-12-03 起こりうること 23）
                 rec = sessions.record_session(db, category=CATEGORY, content=content, minutes=credited, end_ts=b,
-                                              note=note, now=now, intervals=[(a, b)])
+                                              note=note, now=now, intervals=[(a, b)], sheet_link=False)
                 credited = rec.credited
                 habit_level = rec.habit_level
         p.update({"status": choice, "habit": habit if choice == "habit" else "", "credited": credited,

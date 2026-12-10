@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """⏱ 自動のタイマーの「何をしていましたか」の吹き出し（Qt）。文と選び方の決まりは auto.py。
-フォーカスを取らない小さな窓を小窓の近くに出す（作業中の窓を隠さない・入力を奪わない。ほかのアプリの窓には触れない）"""
+フォーカスを取らない小さな窓を小窓の近くに出す（float_ui.FloatingCard）"""
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from .auto import ask_body, ask_title, choices
+from .float_ui import GAP, FloatingCard
 from .style import ui_font
 
 BUBBLE_W = 340
@@ -24,17 +24,11 @@ QPushButton#autoLater { background: transparent; color: rgba(235,235,245,150); }
 """
 
 
-class AutoAskBubble(QWidget):
+class AutoAskBubble(FloatingCard):
     """自動の計測の保留に答える吹き出し。on_answer(保留, choice, 習慣の名前)・on_later(保留)"""
 
     def __init__(self, on_answer, on_later):
-        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-                         | Qt.WindowDoesNotAcceptFocus)
-        self.setObjectName("autoAsk")
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(AUTO_QSS)
-        self.setFixedWidth(BUBBLE_W)
+        super().__init__("autoAsk", AUTO_QSS, BUBBLE_W)
         self._on_answer = on_answer
         self._on_later = on_later
         self.item = None
@@ -111,16 +105,12 @@ class AutoAskBubble(QWidget):
             self.buttons.addLayout(later)
             self.layout().activate()
             self.adjustSize()
-        g = near.frameGeometry()
-        scr = (near.screen() or QGuiApplication.primaryScreen()).availableGeometry()
-        x = min(max(scr.left() + 8, g.center().x() - self.width() // 2), scr.right() - self.width() - 8)
-        y = g.bottom() + 8
-        if y + self.height() > scr.bottom() - 8:
-            y = g.top() - self.height() - 8
+        g, scr, x = self._near(near)
+        y = g.bottom() + GAP
+        if y + self.height() > scr.bottom() - GAP:
+            y = g.top() - self.height() - GAP
         self.move(x, y)
-        if not self.isVisible():
-            self.show()
-        self.raise_()   # 前に出すだけ（activateWindow はしない：入力中のアプリからフォーカスを奪わない）
+        self._bring_front()
 
     def hide_item(self):
         self.item = None

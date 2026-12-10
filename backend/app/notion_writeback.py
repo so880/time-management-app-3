@@ -31,7 +31,8 @@ WRITEBACK_LOG_KEEP = 30
 RETRY_BASE_SEC = 60          # 送れなかったときの次の試行までの間隔（失敗のたびに倍。最大 RETRY_MAX_SEC）
 RETRY_MAX_SEC = 3600
 LOOP_SEC = 60                # 送り直しの確認の間隔
-AUTO_KICK = True             # 完了したらすぐ裏で書き戻す（テストでは止める）
+# 完了したらすぐ裏で書き戻すか。Notion の連携を止めたので送らない（2026-12-03 依頼者の決定 6。書き戻し待ちは settings に残るだけ）
+AUTO_KICK = False
 
 queue_lock = threading.RLock()    # 書き戻し待ち（WRITEBACK_KEY）を読み書きする処理はこれで1本ずつ
 

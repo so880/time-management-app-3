@@ -65,6 +65,8 @@ class ChooseBody(BaseModel):
     """ルーレット結果から実行タスクを選んで集中モードを開始する"""
     category: Literal["勉強", "気分転換"]
     task: str = Field(min_length=1)
+    # シートのやることの ID（シートの行から集中モードで始めたとき。2026-12-03）
+    sheet_task_id: str = Field(default="", max_length=20)
 
 
 class ReviewBody(BaseModel):
@@ -119,6 +121,8 @@ class WidgetStart(BaseModel):
     """アプリから小窓のタイマーを開始させる。
     task が空のときは本体が 422「task を指定してください」を返す（既定値は空のまま）"""
     task: str = ""
+    # シートのやることの ID（シートの行の ▶ から始めたとき。2026-12-03）。記録が届いたら結び付ける（sheet_sync）
+    sheet_task_id: str = Field(default="", max_length=20)
 
 
 class LogBody(BaseModel):
@@ -135,6 +139,8 @@ class LogBody(BaseModel):
     # 計測を終えた時刻（UNIX 秒・任意）。小窓が送れなかった記録を後で送り直すときに付ける。
     # 無ければ受け取った時刻を終わりとみなす
     end_at: float | None = None
+    # シートのやることの ID（小窓で選んだとき：widget_pick。古い小窓は送らない）
+    sheet_task_id: str = Field(default="", max_length=20)
 
 
 class StatePatch(BaseModel):

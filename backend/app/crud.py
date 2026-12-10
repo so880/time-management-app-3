@@ -164,6 +164,8 @@ def get_logs(db: Session) -> list[dict]:
         {
             "日付": r.date, "カテゴリ": r.category, "内容": r.content,
             "BGM": r.bgm, "経過時間(分)": r.minutes,
+            # 数える分（席にいた時間。この列を足す前の記録は経過時間のまま）。ホームの週の棒・連続日数が使う
+            "数える分": r.minutes if r.credited_minutes is None else r.credited_minutes,
             "やったこと": r.done_text, "進捗度合い": r.progress,
             "集中度": r.focus, "満足度": r.satisfaction, "メモ": r.note,
         }
@@ -228,6 +230,15 @@ def state_view(db: Session, now: datetime | None = None) -> dict:
     return out
 
 
+def focus_view(db: Session) -> dict:
+    """アプリの集中モードの様子だけ {"page", "current_task", "start_time"}（状態の行を1回読むだけ。今日の勉強時間などは数えない）。
+    1秒ごと・5秒ごとの見張り（スマホへの PC の様子・自動のタイマー）が使う（state_view は記録を数えるので重い。2026-12-01）"""
+    row = db.get(models.DailyState, 1)
+    if row is None:
+        return {"page": "dashboard", "current_task": None, "start_time": None}
+    return {"page": row.page, "current_task": _load_json(row.current_task), "start_time": row.start_time}
+
+
 # ---------- 今日の勉強時間・気分転換時間（activity_log の合計が唯一の元データ。2026-11-06） ----------
 # 以前は daily_state に足し込んでいたが、加算する場所が5か所あり扱いがずれていたため、記録から毎回数える。
 # 勉強に数えるカテゴリ：「勉強」を含むもの（勉強・勉強(短縮修了)）と「中断」（集中切れまでの時間。従来どおり）
@@ -269,9 +280,11 @@ def _minutes_by_day(db: Session, start: str, end: str, like: tuple, exact: tuple
     return {d: int(m or 0) for d, m in rows}
 
 
-def study_minutes_by_day(db: Session, start: str, end: str) -> dict[str, int]:
-    """start〜end の日ごとの勉強時間（分）。記録の無い日はキーが無い"""
-    return _minutes_by_day(db, start, end, STUDY_CATEGORIES_LIKE, STUDY_CATEGORIES_EXACT)
+def study_minutes_by_day(db: Session, start: str, end: str, credited: bool = False) -> dict[str, int]:
+    """start〜end の日ごとの勉強の分。記録の無い日はキーが無い。
+    credited=False はタイマーで計測した分、True は数える分（席にいた時間。study_minutes と同じ数え方）。
+    画面の「勉強時間」はどこでも数える分を主に出し、計測した分は副に添える（2026-12-01：画面ごとに数が違っていた）"""
+    return _minutes_by_day(db, start, end, STUDY_CATEGORIES_LIKE, STUDY_CATEGORIES_EXACT, credited=credited)
 
 
 def study_minutes(db: Session, day: str | None = None) -> int:

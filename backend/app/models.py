@@ -404,6 +404,11 @@ class GoogleEvent(Base):
     # 面接などの特例の判定用（2026-11-07 依頼者の承認）。Apps Script が古い・列の追加前のデータは None＝特例にしない
     recurring: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)    # 繰り返しの予定か
     owned_by_me: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)  # 自分が作った予定か（招待でないか）
+    # シートの写しが作った予定の印（行の ID。T…＝やることの締切・E…＝予定タブの行。2026-12-03 版6）。
+    # 写しが作った予定でなければ ""（照合でつないだ既存の予定・取り込んだ予定・古い Apps Script も ""＝今までどおりの扱い）。
+    # 印のある予定は、面接などの特例にしない（services/gate）・締切（T…）はカメラ停止に使わない（services/camera_windows）・
+    # 写し（シート）に代わりの行があれば画面で隠す（services/sheet_view.hide_duplicates）
+    sheet_id: Mapped[str] = mapped_column(String(20), default="", server_default="")
 
 
 class NotionEvent(Base):
@@ -478,3 +483,54 @@ class ActivitySample(Base):
     phone_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
     phone_hand: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True, default=None)
     idle_sec: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+
+
+class SheetTaskTime(Base):
+    """シート（Google スプレッドシート）のやることと、PC の計測（activity_log）の結び付き（2026-12-03 版6。依頼者の承認）。
+    計測の1件 × シートのやること1つで1行（0時をまたいだ計測は記録が2つなので2行）。
+    シートが唯一の正なので、アプリに持つのは「どの計測をどのやることに足すか」と、シートへ送った状態だけ（sheet_sync が送る）。
+    started_via：sheet_row（シートの行の ▶）／widget_pick（小窓で選んだ）／name_match（名前が一致）／manual（あとから付けた）。
+    state：pending（送る）／sent（足した）／not_found（シートに無い）／mismatch（名前が違う）／unknown（足せたか分からない）／
+    merged（完了の実際(分)に含めた）／local（送らない：0分・本人が送らないと決めた）／failed（Apps Script が断った）。
+    シートの「やった時間(分)」に足すのは credited（席にいた分。2026-12-03 依頼者の決定）"""
+    __tablename__ = "sheet_task_time"
+    __table_args__ = (Index("ix_sheet_task_time_task_id", "task_id"),
+                      Index("ix_sheet_task_time_date", "date"),
+                      Index("ix_sheet_task_time_state", "state"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 結び付けた記録（記録が消えても時間の履歴は残す）
+    log_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("activity_log.id", ondelete="SET NULL"), nullable=True)
+    task_id: Mapped[str] = mapped_column(String(20))                    # T012 など（Apps Script の idKey_ と同じ形）
+    task_name: Mapped[str] = mapped_column(String(200), default="")     # 結び付けたときの名前（ID の使い回し・名前の変更を見分ける）
+    date: Mapped[str] = mapped_column(String(10))                       # 記録の日 "YYYY-MM-DD"
+    minutes: Mapped[int] = mapped_column(Integer, default=0)            # 計測した分
+    credited: Mapped[int] = mapped_column(Integer, default=0)           # 数えた分（席にいた分）
+    started_via: Mapped[str] = mapped_column(String(20), default="")
+    req_id: Mapped[str] = mapped_column(String(64), unique=True)        # Apps Script に送る依頼の番号（同じ番号は2回足されない）
+    state: Mapped[str] = mapped_column(String(12), default="pending")
+    tries: Mapped[int] = mapped_column(Integer, default=0)
+    last_try: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)   # UNIX 秒
+    sent_at: Mapped[str] = mapped_column(String(19), default="")
+    error: Mapped[str] = mapped_column(String(300), default="")
+    created_ts: Mapped[float] = mapped_column(Float, default=0.0)       # 作った時刻（自動の送り直しは5時間まで）
+
+
+class FatigueMark(Base):
+    """「疲れた」ボタン（2026-12-03 依頼者の決定 5。版7。承認は本番に入れる前に統括が依頼者にもらう）。
+    計測中（小窓・集中モード）に押した時刻と、そのとき何を計測していたか・始めてから何分か・その時点の数えた分を残す。
+    押してもタイマーは止めない。押しまちがいは消せる（行を消す）。あとで「何分くらいで疲れるか」「どのやることで疲れるか」を見る"""
+    __tablename__ = "fatigue_marks"
+    __table_args__ = (Index("ix_fatigue_marks_date", "date"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[float] = mapped_column(Float)                             # 押した時刻（UNIX 秒）
+    date: Mapped[str] = mapped_column(String(10))                        # 押した日 "YYYY-MM-DD"
+    source: Mapped[str] = mapped_column(String(10), default="")          # widget（小窓）／app（集中モード）
+    task: Mapped[str] = mapped_column(String(200), default="")           # 計測していた項目の名前
+    category: Mapped[str] = mapped_column(String(30), default="")        # 勉強など
+    sheet_task_id: Mapped[str] = mapped_column(String(20), default="")   # シートのやることの ID（結び付いていれば）
+    started_ts: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)   # 計測を始めた時刻
+    elapsed_min: Mapped[int] = mapped_column(Integer, default=0)         # 始めてから何分
+    credited_min: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=None)  # その時点の数えた分（分からなければ NULL）

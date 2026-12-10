@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app import clock, crud, focus_api, life_schedule, logic, main, models, policy, todo_api
+from app import clock, crud, focus_api, life_days, logic, main, models, policy, todo_api
 from app.services import gate, quota
 
 
@@ -197,7 +197,7 @@ def test_get_routes_do_not_write(empty_db, monkeypatch):
     focus_api.game_status(db)
     todo_api.get_today(db)
     assert writes == [] and not db.new and not db.dirty and not db.deleted
-    assert database  # noqa: B018（import の確認）
+    assert database  # noqa: B018 （import の確認）
 
 
 # ---------- 入力の確認（422） ----------
@@ -251,13 +251,13 @@ def test_blocks_for_uses_override_and_cancellation(empty_db):
     db.add_all([b_mon, b_tue, models.ScheduleBlock(weekday=1, start="07:00", end="07:30", title="古い習慣",
                                                    category="習慣", enabled=True)])
     db.commit()
-    assert [b["title"] for b in life_schedule.blocks_for(db, day)] == ["火3"]      # 習慣の古いブロックは出さない
+    assert [b["title"] for b in life_days.blocks_for(db, day)] == ["火3"]      # 習慣の古いブロックは出さない
     db.add(models.DayOverride(date=day, mode="weekday", weekday=0))              # 月曜の時間割で振替
     db.add(models.ScheduleCancellation(date=day, block_id=b_mon.id))
     db.commit()
-    blocks = life_schedule.blocks_for(db, day, "大学")
+    blocks = life_days.blocks_for(db, day, "大学")
     assert [(b["title"], b["cancelled"]) for b in blocks] == [("月1", True)]
-    rng = life_schedule.blocks_between(db, "2026-11-09", "2026-11-11", "大学")
+    rng = life_days.blocks_between(db, "2026-11-09", "2026-11-11", "大学")
     assert [b["title"] for b in rng["2026-11-09"]] == ["月1"] and rng["2026-11-09"][0]["cancelled"] is False
 
 

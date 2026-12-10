@@ -142,7 +142,7 @@ def migrate_roulette_items(db: Session) -> None:
 # =====================================================================
 # DB の構造の更新（PRAGMA user_version で何回目まで済んだかを記録し、各段階を1回だけ実行する）
 # =====================================================================
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 7
 
 # 使われなくなった設定（2026-11-06 依頼者の承認）。読むコードが無いことを確認済み
 DEAD_SETTING_KEYS = (
@@ -354,7 +354,42 @@ def _upgrade_v5(con, engine) -> None:
             con.execute(str(CreateIndex(idx).compile(dialect=dialect)))
 
 
-UPGRADES = {1: _upgrade_v1, 2: _upgrade_v2, 3: _upgrade_v3, 4: _upgrade_v4, 5: _upgrade_v5}
+def _create_table_and_indexes(con, engine, name: str) -> None:
+    """models の表 name と、その索引を作る（ある表・索引は作らない）"""
+    dialect = engine.dialect
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+    table = models.Base.metadata.tables[name]
+    if name not in tables:
+        con.execute(str(CreateTable(table).compile(dialect=dialect)))
+    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
+    for idx in table.indexes:
+        if idx.name not in have:
+            con.execute(str(CreateIndex(idx).compile(dialect=dialect)))
+
+
+def _upgrade_v6(con, engine) -> None:
+    """2026-12-03（依頼者の承認：スプレッドシート連携 第2段階）：
+    1. google_events に sheet_id（VARCHAR(20) NOT NULL DEFAULT ''）を足す：シートの写しが作った予定の印（行の ID）。
+       既存の行はすべて ''＝今までどおりの扱い（この表は5分ごとに全部入れ替えるので、次の読み取りで値が入る）
+    2. sheet_task_time の表（シートのやることと計測の結び付き・送った状態）と、その索引（task_id・date・state）を作る。
+       既存の表・行は変えない"""
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
+    if "google_events" in tables:
+        cols = [r[1] for r in con.execute('PRAGMA table_info("google_events")').fetchall()]
+        if "sheet_id" not in cols:
+            con.execute("ALTER TABLE google_events ADD COLUMN sheet_id VARCHAR(20) DEFAULT '' NOT NULL")
+    _create_table_and_indexes(con, engine, "sheet_task_time")
+
+
+def _upgrade_v7(con, engine) -> None:
+    """2026-12-03（依頼者の決定 5「疲れた」ボタン。表を1つだけ。本番に入れる前に依頼者の承認をもらう）：
+    fatigue_marks の表（押した時刻・計測していた項目・始めてからの分・その時点の数えた分）と、その索引（date）を作る。
+    既存の表・行は変えない"""
+    _create_table_and_indexes(con, engine, "fatigue_marks")
+
+
+UPGRADES = {1: _upgrade_v1, 2: _upgrade_v2, 3: _upgrade_v3, 4: _upgrade_v4, 5: _upgrade_v5, 6: _upgrade_v6,
+            7: _upgrade_v7}
 
 
 def upgrade(engine) -> int:

@@ -1,7 +1,6 @@
 """☀️ 今日のブリーフィング（ホーム最上部の「今日の一枚」）・AI の今日のプラン・週間予定のコピペ用テキスト。
 
-gcal_sync は life_api（→ このモジュール）を読み込むので、gcal_sync・jobs_api・todo_api は
-関数の中で読み込む（import の循環を避ける）。AI は ai_client、月あたりの額は money_core。GET の API は読むだけ（DB に書かない）。
+AI は ai_client、月あたりの額は money_core。GET の API は読むだけ（DB に書かない）。
 """
 from datetime import timedelta
 
@@ -15,8 +14,8 @@ from .money_core import monthly_amount
 from .life_assignments import due_items, tag_icon
 from .life_days import HABIT_CAT, day_info, day_infos
 from .life_habits import habit_blocks_for
-from .life_schedule import blocks_between, blocks_for
-from .services import google_events, quota
+from .life_days import blocks_between, blocks_for
+from .services import quota, sheet_view
 
 router = APIRouter()
 
@@ -104,6 +103,7 @@ def briefing(db: Session = Depends(get_db)):
     plan = settings.get("ai_day_plan") or {}
     ai_plan = plan.get("text") if plan.get("date") == t else None
 
+    cal_google, cal_sheet = sheet_view.calendar_for(db, t)
     return {
         "date": t,
         "is_holiday": info["is_holiday"],
@@ -118,7 +118,9 @@ def briefing(db: Session = Depends(get_db)):
         "tasks_done": td["tasks_done"],
         "ai_plan": ai_plan,
         "events": events,
-        "google": google_events.google_events_for(db, t),  # Googleメインカレンダーの今日の予定（表示専用）
+        # Googleメインカレンダーの今日の予定（表示専用。シートから写したものは除く）と、シートの予定・締切（2026-12-03）
+        "google": cal_google,
+        "sheet": cal_sheet,
         "assignments": assignments,
         "jobs": jobs[:5],
         "job_conflicts": conflicts,

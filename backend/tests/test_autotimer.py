@@ -17,10 +17,11 @@ from unittest.mock import ANY
 import pytest
 from fastapi.testclient import TestClient
 
-from app import (clock, config, crud, main, models, policy, remote_access, sessions, widget_api, widget_sessions,
-                 worker_secret)
+from app import (config, crud, main, models, policy, remote_access, sessions, widget_api, widget_sessions)
 from app.database import get_db
 from app.services import activity, autotimer, gate, presence, quota
+
+from .conftest import WORKER_HEADERS
 
 DAY = datetime(2026, 11, 19)
 
@@ -34,25 +35,6 @@ def _fresh():
     autotimer.reset_memory()
     yield
     autotimer.reset_memory()
-
-
-@pytest.fixture()
-def now(monkeypatch):
-    """clock.now / clock.timestamp をその日時に固定する"""
-    def freeze(when: datetime) -> float:
-        monkeypatch.setattr(clock, "now", lambda: when)
-        monkeypatch.setattr(clock, "timestamp", lambda: when.timestamp())
-        return when.timestamp()
-    return freeze
-
-
-@pytest.fixture()
-def gated(db):
-    """在席判定オン・本番（席にいた分だけを数える日）"""
-    crud.set_setting(db, presence.KEY_ENABLED, True)
-    crud.set_setting(db, presence.KEY_ENFORCE, {"from": "2000-01-01", "stop_from": "", "calibrated_at": ""})
-    db.commit()
-    return db
 
 
 def minutes(db, start: datetime, n: int, state: str = "P", live: bool = True):
@@ -370,7 +352,7 @@ def test_logs_start_stop_and_pending_at_warning(gated, now, caplog):
     assert "始める指示を出しました（10:01 から" in text
     assert "小窓が計測を始めました" in text
     assert "止めました：席を離れた（10:01〜10:04・3分）→ 保留にせず捨てました" in text
-    assert "2026-11-19 10:07:30" in text   # 行に時刻を入れる（backend.log の行には時刻が付かない）
+    assert "2026-11-19 10:07:30" in text   # 文に判断した時刻を入れる（行の頭の時刻は書いた時刻：app/applog.py）
 
 
 # ---------- 手のタイマー ----------
@@ -588,7 +570,6 @@ def test_answer_api_and_config(client, pending, gated, now):
 
 
 def test_pc_report_requires_worker_secret(client):
-    WORKER_HEADERS = {worker_secret.HEADER: "test-worker-secret"}   # conftest が入れる合言葉
     assert client.post("/api/autotimer/pc", json={"game": False, "video": True}).status_code == 403
     assert client.post("/api/autotimer/pc", json={"game": False, "video": True},
                        headers=WORKER_HEADERS).status_code == 200

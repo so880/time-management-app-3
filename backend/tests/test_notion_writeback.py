@@ -130,15 +130,16 @@ def test_daily_sync_runs_once_per_day(db, monkeypatch, frozen_now):
     monkeypatch.setattr(notion_sync, "poll_once", lambda bind=None: runs.append(bind))
     assert notion_sync.daily_sync_if_due(db) is True
     assert notion_sync.daily_sync_if_due(db) is False
-    todo_api.get_today(db)      # 今日の一覧を開いても、同じ日は取り込まない
-    frozen_now(NOON + timedelta(days=1))
-    todo_api.get_today(db)      # 次の日に初めて開いたとき
     for _ in range(50):
-        if len(runs) >= 2:
+        if len(runs) >= 1:
             break
         time.sleep(0.02)
-    assert len(runs) == 2
-    assert crud.get_setting(db, notion_sync.DAY_KEY) == clock.today_str(NOON + timedelta(days=1))
+    # 今日の一覧を開いても、もう取り込まない（Notion の取り込みは止めた：2026-12-03 依頼者の決定 6）
+    frozen_now(NOON + timedelta(days=1))
+    todo_api.get_today(db)
+    time.sleep(0.05)
+    assert len(runs) == 1
+    assert crud.get_setting(db, notion_sync.DAY_KEY) == clock.today_str(NOON)
 
 
 def test_daily_sync_skips_when_not_configured(empty_db, monkeypatch):

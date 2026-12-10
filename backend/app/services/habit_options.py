@@ -77,23 +77,24 @@ def _with_timer_only(opt: dict) -> dict:
     return opt
 
 
+def _flag(db_or_settings, item, day: str | None, key: str, fallback: str) -> bool:
+    """habit_option の key が真か。設定が読めないときは False（制限が弱まらない側）にして記録に残す"""
+    try:
+        return bool(habit_option(db_or_settings, item, day).get(key))
+    except (TypeError, ValueError, AttributeError):
+        logger.exception("習慣の設定（habit_options）を読めません。%s扱いにします", fallback)
+        return False
+
+
 def timer_only(db_or_settings, item, day: str | None = None) -> bool:
     """その習慣をタイマーの分だけで数えるか（読めないときは False＝在席で数える側）"""
-    try:
-        return bool(habit_option(db_or_settings, item, day).get("timer_only"))
-    except (TypeError, ValueError, AttributeError):
-        logger.exception("習慣の設定（habit_options）を読めません。在席で数える扱いにします")
-        return False
+    return _flag(db_or_settings, item, day, "timer_only", "在席で数える")
 
 
 def is_record_only(db_or_settings, item, day: str | None = None) -> bool:
     """「記録だけ」の習慣か（解放条件・全画面ロックの対象外。F23）。item は習慣の行。
     設定が読めないときは False（＝解放条件に入れる。制限が弱まらない側）"""
-    try:
-        return bool(habit_option(db_or_settings, item, day).get("record_only"))
-    except (TypeError, ValueError, AttributeError):
-        logger.exception("習慣の設定（habit_options）を読めません。記録だけではない扱いにします")
-        return False
+    return _flag(db_or_settings, item, day, "record_only", "記録だけではない")
 
 
 def weaker_change(new: dict, old: dict) -> bool:

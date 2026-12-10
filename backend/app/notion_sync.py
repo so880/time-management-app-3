@@ -91,18 +91,6 @@ def check_config(token: str, tasks_ds: str, events_ds: str) -> None:
         check_slot(token, events_ds, "events")
 
 
-# ---------- HTTP（公式 REST API。http_json。テストではこの関数を差し替える） ----------
-
-
-# ---------- プロパティの読み取り ----------
-
-
-# ---------- 「やること」1ページ → 項目の形 ----------
-
-
-# 名前が似ているか（初回のつなぎ確認用）は textnorm.similar / title_key
-
-
 # ---------- settings の読み書き（crud.get_setting / merge_setting。commit は呼び出し側） ----------
 def missing_page_ids(db: Session) -> set[str]:
     return {str(x) for x in (crud.get_setting(db, MISSING_KEY) or [])}
@@ -286,9 +274,6 @@ def notion_events_between(db: Session, start: str, end: str, google_by_day: dict
 
 def notion_events_for(db: Session, day: str, google: list | None = None) -> list:
     return notion_events_between(db, day, day, {day: google} if google else None).get(day, [])
-
-
-# ---------- 完了の書き戻し（ステータスだけ） ----------
 
 
 # ---------- 1回分の取り込み ----------

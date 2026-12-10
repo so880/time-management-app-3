@@ -3,7 +3,8 @@
 //   制限中の 423（本体が断った）でも成功に見えていた）
 // - 失敗は必ず「⚠️ 理由」の形で知らせる（errorText）
 // - 定期読み込み（裏で動くもの）には使わない。知らせるのは本人が押した操作だけ
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
+import { useAlive } from './useAlive.js'
 
 // 失敗の知らせの形：「⚠️ 理由」／前置きつき「⚠️ 前置き：理由」
 export function errorText(e, prefix = '') {
@@ -30,11 +31,7 @@ export async function runAction(showToast, fn, success, errorPrefix) {
 export function useAsyncAction(showToast) {
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => { alive.current = false }
-  }, [])
+  const alive = useAlive()
   const run = useCallback(async (fn, success, errorPrefix) => {
     if (busyRef.current) return { ok: false, skipped: true }
     busyRef.current = true
@@ -45,6 +42,6 @@ export function useAsyncAction(showToast) {
       busyRef.current = false
       if (alive.current) setBusy(false)
     }
-  }, [showToast])
+  }, [showToast, alive])
   return [run, busy]
 }

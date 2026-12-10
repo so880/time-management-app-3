@@ -75,8 +75,12 @@ export function habitCountText(h) {
   return left ? `${base}・今日あと${left}分（席にいた時間）` : base
 }
 
-// 調整の残り時間 "m:ss"
-export function mmss(sec) {
-  const s = Math.max(0, Math.floor(Number(sec) || 0))
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+
+// 調整の「次にやること」の文（phases：本体の段階の一覧、index：いまの段階の番号、names：段階の短い名前）
+// 最後の段階のあとは「終わり（カバーを開けて席に戻る）」
+export function calibNextText(phases, index, names = {}) {
+  const list = Array.isArray(phases) ? phases : []
+  const next = list[index + 1]
+  if (!next) return '次：終わり（カバーを開けて、席に戻る）'
+  return `次：${names[next.name] ?? next.name}（${next.guide}）`
 }

@@ -12,223 +12,105 @@ ack を送らない古い小窓には、従来どおり1回だけ渡して消す
 状態はメモリだけ（WidgetState。複数の要求が同時に来ても壊れないようにロックで守る）。
 計測の時間そのものの確認は widget_sessions（DB に保存）、記録は sessions.record_session。
 """
-import itertools
 import logging
-import math
 import subprocess
-import threading
-import time
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from . import clock, config, crud, focus_api, gcal_sync, schemas, sessions, widget_sessions
+from . import widget_state as widget_store   # 小窓の状態（同じ名前の API widget_state と分ける）
 from .database import SessionLocal, get_db
-from .services import activity, autotimer, gate, presence, quota
+from .services import activity, autotimer, calibration_cue, counting, fatigue, gate, presence, quota
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-WIDGET_ALIVE_SEC = 60     # 最後の ping からこれ以内なら小窓は動いている
-WIDGET_COMMAND_TTL = 90   # アプリからの指示の有効期限（秒）
-STALE_WINDOW_SEC = 300   # これ以内に作られた古い状態は、新しい状態を上書きしない
 WIDGET_SCRIPT = config.DESKTOP_DIR / "quick_widget.py"
-# 指示の番号。本体を再起動しても前の番号と重ならないよう、起動した時刻（ミリ秒）から数える
-_COMMAND_IDS = itertools.count(int(time.time() * 1000))
-_NO_COMMAND = {"id": 0, "start": "", "stop": False, "at": 0.0, "auto": None, "auto_stop": "", "replace_auto": False,
-               "record_reason": "", "cut_at": None, "auto_note": ""}
-AUTO_FEATURE = "auto"   # 小窓が ping の features で知らせる「自動の計測を扱える」印（古い小窓には自動で始める指示を出さない）
+# 小窓の状態と指示は widget_state.py（focus_api も読む）。ここでも同じ名前で使えるようにする
+WidgetState = widget_store.WidgetState
+WIDGET_COMMAND_TTL = widget_store.WIDGET_COMMAND_TTL
+widget = widget_store.widget
 
 
-class WidgetState:
-    """小窓の最新の状態と、小窓への指示（メモリだけ。本体を再起動すると消える）"""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self.reset()
-
-    def reset(self) -> None:
-        with self._lock:
-            self.last_ping = 0.0
-            self.running = False
-            self.task = ""
-            self.elapsed_sec = 0
-            self.started_at: float | None = None
-            self.sent_at: float | None = None   # 最後に使った状態の sent_at（古い状態で上書きしないため）
-            self.awaiting = False   # 小窓が止めたあと「何をやったか」を選んでいる途中（記録はまだ）
-            self.auto_id = ""       # 計測中の自動の計測の番号（services/autotimer。手のタイマーなら空）
-            self.supports_auto = False
-            self.stopped_at: float | None = None   # 計測中 → 止まった、を受け取った時刻（本体の時計）
-            self.closed_at = 0.0    # 小窓が「閉じた」と知らせた時刻
-            self._command = dict(_NO_COMMAND)
-            # アプリ・スマホから「止めて」と頼んだ時刻。小窓が止まった知らせを送るまで（最長 WIDGET_COMMAND_TTL）、
-            # 画面には「止まった」と見せる（小窓が指示を受け取るまでの 1〜2 秒、アプリの経過時間が進み続けないように）
-            self.stop_requested_at: float | None = None
-
-    # ---- 状態 ----
-    def alive(self, now: float | None = None) -> bool:
-        """小窓が動いているか（最後の ping から WIDGET_ALIVE_SEC 以内）"""
-        return ((clock.timestamp() if now is None else now) - self.last_ping) < WIDGET_ALIVE_SEC
-
-    def measuring(self, now: float | None = None) -> bool:
-        """小窓が動いていて、計測中か（本当の状態。止める指示を出した直後もまだ True）"""
-        return self.alive(now) and bool(self.running)
-
-    def stopping(self, now: float | None = None) -> bool:
-        """止める指示を出して、小窓が止まった知らせをまだ送っていない間（指示の有効期限まで）"""
-        now = clock.timestamp() if now is None else now
-        at = self.stop_requested_at
-        return at is not None and self.running and now - at < WIDGET_COMMAND_TTL
-
-    def shown_running(self, now: float | None = None) -> bool:
-        """画面（アプリ・スマホ）に「計測中」と見せるか：計測中で、止める指示を出していない"""
-        return self.measuring(now) and not self.stopping(now)
-
-    def started(self) -> float | None:
-        """小窓の計測を始めた時刻（UNIX 秒）。小窓が送った値、古い小窓なら ping の時刻 − 経過秒"""
-        st = self.started_at
-        if st is None and self.running:
-            st = self.last_ping - self.elapsed_sec
-        return st
-
-    def elapsed(self, now: float) -> int:
-        """計測の経過秒＝ floor(今 − 始めた時刻)。アプリも同じ式で数えるので表示がずれない"""
-        st = self.started()
-        if st is None:
-            return 0
-        return max(0, min(int(now - st), sessions.MAX_LOG_MINUTES * 60))
-
-    def update(self, body: schemas.WidgetPing, now: float) -> bool:
-        """ping・状態の知らせの内容を取り込む。前に使った状態より古いもの（sent_at が小さい）は生存の印だけ更新して
-        中身は使わない（False を返す）"""
-        with self._lock:
-            self.last_ping = now
-            # 遅れて届いた状態は数秒以内の差。大きく戻っているのは PC の時計を戻したとき（新しい状態として使う）
-            if (body.sent_at is not None and self.sent_at is not None
-                    and 0 < self.sent_at - body.sent_at <= STALE_WINDOW_SEC):
-                return False
-            if body.sent_at is not None:
-                self.sent_at = float(body.sent_at)
-            if not body.running:
-                self.stop_requested_at = None   # 止まった（指示どおりでも、小窓で止めても）
-                if self.running:
-                    self.stopped_at = now
-            self.supports_auto = AUTO_FEATURE in (body.features or [])
-            self.auto_id = str(body.auto or "") if body.running else ""
-            self.running = body.running
-            self.awaiting = bool(body.awaiting) and not body.running
-            self.task = body.task
-            self.elapsed_sec = max(0, min(body.elapsed_sec, sessions.MAX_LOG_MINUTES * 60))
-            started_at = None
-            if body.running:
-                st = body.started_at
-                # 読めない値・未来の時刻（時計の小さなずれは許す）・記録の上限より前は使わず、経過秒から出す
-                if st is not None and math.isfinite(st) and now - sessions.MAX_LOG_MINUTES * 60 <= st <= now + 5:
-                    started_at = min(float(st), now)
-                else:
-                    started_at = now - self.elapsed_sec
-            self.started_at = started_at
-            return True
-
-    # ---- 指示 ----
-    def take_command(self, now: float | None = None, ack: int | None = None) -> dict:
-        """待っている指示を返す。start は止まっているとき、stop は計測中のときだけ渡す（渡せない指示は消す）。
-        ack（小窓が最後に受け取った指示の番号）が来たら：その番号の指示は消し、まだなら番号つきで渡し続ける。
-        ack を送らない古い小窓には1回だけ渡して消す"""
-        now = clock.timestamp() if now is None else now
-        out = {}
-        with self._lock:
-            c = self._command
-            if not c["id"]:
-                return out
-            if now - c["at"] >= WIDGET_COMMAND_TTL or (ack is not None and ack == c["id"]):
-                self._command = dict(_NO_COMMAND)
-                return out
-            # 自動の計測の間は、アプリからの開始で手のタイマーに切り替えられる（replace_auto）
-            if c["start"] and (not self.running or (c.get("replace_auto") and self.auto_id)):
-                out["start"] = c["start"]
-                if c.get("auto"):
-                    out["auto"] = dict(c["auto"])
-                if self.running:
-                    out["replace_auto"] = True
-            # 自動の計測を止める指示（auto_stop）は、その番号の自動の計測にだけ渡す（手のタイマーを止めない）
-            if c["stop"] and self.running and (not c.get("auto_stop") or c["auto_stop"] == self.auto_id):
-                out["stop"] = True
-                if c.get("auto_stop"):
-                    out["auto_stop"] = c["auto_stop"]
-                    if c.get("auto_note"):
-                        out["auto_note"] = c["auto_note"]   # 保留を作ったか（答えてください）・作らなかった理由
-                # 本体が自動で止める手のタイマー：小窓は尋ねずに cut_at（無ければ止めた時刻）までの分を記録する
-                if c.get("record_reason"):
-                    out["record_reason"] = c["record_reason"]
-                    if c.get("cut_at") is not None:
-                        out["cut_at"] = c["cut_at"]
-            if not out or ack is None:
-                self._command = dict(_NO_COMMAND)
-            else:
-                out["id"] = c["id"]
-        return out
-
-    def set_command(self, **kw) -> None:
-        """新しい指示で前の指示を置き換える（後から頼んだほうだけが残る：止めてと頼んだら、待っている開始は捨てる）"""
-        with self._lock:
-            now = clock.timestamp()
-            self._command = {"id": next(_COMMAND_IDS), "start": kw.get("start") or "",
-                             "stop": bool(kw.get("stop")), "at": now, "auto": kw.get("auto"),
-                             "auto_stop": kw.get("auto_stop") or "", "replace_auto": bool(kw.get("replace_auto")),
-                             "record_reason": kw.get("record_reason") or "", "cut_at": kw.get("cut_at"),
-                             "auto_note": kw.get("auto_note") or ""}
-            if kw.get("stop"):
-                self.stop_requested_at = now
-            if kw.get("start"):
-                self.stop_requested_at = None
+STOPPED_BY_SHOW_SEC = gcal_sync.STOP_RESULT_KEEP_SECONDS   # 本体が止めた知らせをスマホのページに見せる長さ（止めた結果と同じ）
 
 
-widget = WidgetState()
+def last_stop_view() -> dict | None:
+    """本体が手のタイマーを止めた最後の知らせ（widget_state.last_stop）に、その記録の「計測 ○分のうち数えた ○分」
+    （sessions の最近の記録。同じ項目で、止めた時刻の近くに書いたもの）を付けたもの。無ければ None"""
+    last = widget_store.last_stop()
+    if not last:
+        return None
+    for rec in reversed(sessions.records_after(0)):
+        if rec["content"] == last["task"] and abs(float(rec["end_ts"]) - last["cut_at"]) <= 120:
+            last["counted"] = rec["counted"]
+            break
+    return last
 
 
 # ---------- スマホ用ページとのつなぎ（main がスマホの確認のループ gcal_sync.phone_poll_loop に渡す） ----------
 def pc_timer_state() -> dict:
-    """PC 側で動いている計測（小窓 or アプリの集中モード）。スマホ用ページに見せるため gcal_sync.phone_sync_once に渡す"""
+    """PC 側で動いている計測（小窓 or アプリの集中モード）。スマホ用ページに見せるため gcal_sync.phone_sync_once に渡す。
+    計測していないときも、awaiting（小窓で止めたあと「何をやった？」を選ぶまで記録されない）と
+    auto_pending（PC で答えるまで数えない自動の計測の数）を付ける（スマホのページに出す。答えるのは PC の中からだけ）"""
     now = clock.timestamp()
+    extra = {"awaiting": bool(widget.alive(now) and widget.awaiting and not widget.running),
+             "auto_pending": autotimer.pending_count()}
+    stopped_by = last_stop_view()
+    if stopped_by and now - stopped_by["noted_at"] <= STOPPED_BY_SHOW_SEC:
+        extra["stopped_by"] = stopped_by   # 本体が止めた（席を離れた等）：スマホのページにも出す
     if widget.stopping(now):
-        return {"running": False}   # 止める指示を出した（スマホにも止まったと見せる）
+        return {"running": False, **extra}   # 止める指示を出した（スマホにも止まったと見せる）
     if widget.measuring(now):
         return {"running": True, "task": (autotimer.TASK_LABEL if widget.auto_id else widget.task) or "（タスク未選択）",
-                "started": int((widget.started() or now) * 1000), "source": "widget"}
+                "started": int((widget.started() or now) * 1000), "source": "widget", "auto": bool(widget.auto_id),
+                **extra}
     try:
         with SessionLocal() as db:
-            st = crud.state_view(db)
+            st = crud.focus_view(db)
             task = st.get("current_task")
             if st.get("page") == "active" and task and st.get("start_time"):
                 return {"running": True, "task": task.get("タスク") or "",
-                        "started": int(float(st["start_time"]) * 1000), "source": "app"}
+                        "started": int(float(st["start_time"]) * 1000), "source": "app", **extra}
     except Exception:
         logger.exception("集中モードの状態を読めません（スマホには「計測なし」と見せます）")
-    return {"running": False}
+    return {"running": False, **extra}
 
 
 def pc_timer_stop() -> str:
     """スマホからの「PC の計測を止めて記録」。小窓なら指示を出して止める（/api/widget/command）、
-    アプリの集中モードなら記録して終了"""
+    アプリの集中モードなら記録して終了。
+    本体がもう止める指示を出している（席を離れた・ゲーム等）ときは、その指示を置き換えない
+    （置き換えると、離れた時刻までの記録が「いままで」の記録になる。記録は1回だけ。2026-12-01 統合）"""
+    if widget.stopping():
+        return "widget"
     if widget.measuring():
         widget.set_command(stop=True)
         return "widget"
     return "app" if _finish_focus("📱 スマホから終了") else ""
 
 
-def _finish_focus(note: str) -> bool:
-    """アプリの集中モードを、ここまでの分を記録して終える（スマホからの停止・ゲームを開いたとき）。終えたら True"""
+def _finish_focus(note: str, cut_at: float | None = None, reason: str = "") -> bool:
+    """アプリの集中モードを、ここまでの分を記録して終える（スマホからの停止・ゲームを開いたとき・席を離れたとき）。
+    cut_at（本体が決めた区切り。席を離れた時刻）があれば、そこまでの分だけを記録する。終えたら True"""
     with SessionLocal() as db:
         row = crud.get_or_create_state(db)
         task = crud.state_to_dict(row, db).get("current_task")
         if row.page != "active" or not task:
             return False
         now = clock.now()
-        sessions.record_session(db, category=task["カテゴリ"], content=task["タスク"],
-                                minutes=focus_api.elapsed_minutes(row), end_ts=now.timestamp(),
-                                note=note, now=now)
+        end_ts = now.timestamp()
+        if cut_at is not None:
+            end_ts = min(end_ts, max(float(row.start_time or end_ts), float(cut_at)))
+        rec = sessions.record_session(db, category=task["カテゴリ"], content=task["タスク"],
+                                      minutes=focus_api.elapsed_minutes(row, end_ts), end_ts=end_ts,
+                                      note=note, now=now, sheet_task_id=str(task.get("sheet_task_id") or ""))
+        sessions.note_last_record(task["タスク"], end_ts, counting.summary(db, rec.intervals, rec.minutes, rec.credited),
+                                  source="app")
+        if reason:
+            widget_store.note_stop(reason, task["タスク"], task["カテゴリ"], end_ts, "app")
         crud.update_state(db, {"pending_review": None, "current_task": None, "start_time": None,
                                "page": "dashboard"})
         gate.publish_gate(db, now)
@@ -240,16 +122,47 @@ def _finish_focus(note: str) -> bool:
 # ---------- ⏱ 自動のタイマー（services/autotimer。2026-11-19 依頼者の決定） ----------
 def _timer_view(db: Session, now_ts: float) -> autotimer.TimerView:
     """小窓・アプリの集中モード・iPhone のタイマーの今の様子（自動のタイマーの判断に渡す）"""
-    st = crud.state_view(db)
+    st = crud.focus_view(db)
     focus = None
     if st.get("page") == "active" and st.get("current_task") and st.get("start_time"):
         focus = float(st["start_time"])
     alive = widget.alive(now_ts)
+    task = st.get("current_task") or {}
     return autotimer.TimerView(
+        task=widget.task if (alive and widget.running and not widget.auto_id) else "",
+        focus_task=str(task.get("タスク") or "") if focus else "",
         alive=alive, supports_auto=widget.supports_auto, running=alive and widget.running,
         auto_id=widget.auto_id if widget.running else "", awaiting=alive and widget.awaiting,
         started_at=widget.started(), last_ping=widget.last_ping or widget.closed_at, stopped_at=widget.stopped_at,
         focus_started_at=focus, phone_running=bool(gcal_sync.phone_timer_state().get("running")))
+
+
+def _focus_task(db: Session) -> str:
+    """アプリの集中モードで計測中の項目の名前（計測していなければ空）"""
+    st = crud.focus_view(db)
+    task = st.get("current_task") or {}
+    if st.get("page") == "active" and task and st.get("start_time"):
+        return str(task.get("タスク") or "計測")
+    return ""
+
+
+def _refuse_during_focus(db: Session) -> bool:
+    """集中モード中に小窓の手のタイマーが動いている：止める指示を出す。同じ時間を2つの計測で二重に数えないため
+    （2026-12-01）。区切りは「集中モードを始めた時刻」と「小窓を始めた時刻」の遅いほう：
+    小窓の ▶ で集中モードの後に始めたなら何も記録しない、小窓が先に始まっていた（本体の再起動の直後などで、
+    本体が小窓を見ていない間に集中モードを始めた）なら、集中モードを始めた時刻までの小窓の分は記録する。
+    止める指示を出したら True（このあとの区間には入れない）"""
+    if not (widget.running and not widget.auto_id):
+        return False
+    st = crud.focus_view(db)
+    cur = st.get("current_task") or {}
+    if not (st.get("page") == "active" and cur and st.get("start_time")):
+        return False
+    focus = str(cur.get("タスク") or "計測")
+    if not widget.stopping():
+        cut = max(float(widget.started() or 0.0), float(st["start_time"]))
+        widget.set_command(stop=True, record_reason=f"アプリの集中モードで「{focus}」を計測中だった", cut_at=cut)
+    return True
 
 
 def autotimer_tick(now_ts: float | None = None) -> list[dict]:
@@ -270,12 +183,18 @@ def autotimer_tick(now_ts: float | None = None) -> list[dict]:
         elif a["do"] == "stop_auto":
             widget.set_command(stop=True, auto_stop=a["id"], auto_note=a.get("note", ""))
         elif a["do"] == "stop_manual":
-            logger.info("ゲームを開いたので、小窓のタイマーを止めます（ゲームを開く前までの分を尋ねずに記録します）")
-            widget.set_command(stop=True, record_reason=autotimer.REASONS.get(a["reason"], a["reason"]),
-                               cut_at=a.get("cut_at"))
+            label = autotimer.REASONS.get(a["reason"], a["reason"])
+            logger.info("%sので、小窓のタイマーを止めます（区切りまでの分を尋ねずに記録します）", label)
+            widget.set_command(stop=True, record_reason=label, cut_at=a.get("cut_at"), resume=bool(a.get("resume")))
+            if a.get("cut_at") is not None:
+                widget_store.note_stop(label, widget.task, "勉強", a["cut_at"], "widget")
         elif a["do"] == "stop_focus":
-            logger.info("ゲームを開いたので、アプリの集中モードを終えます（ここまでの分は記録します）")
-            _finish_focus("🎮 ゲームを開いたため終了")
+            label = autotimer.REASONS.get(a["reason"], a["reason"])
+            logger.info("%sので、アプリの集中モードを終えます（区切りまでの分は記録します）", label)
+            if a["reason"] == "away":
+                _finish_focus("🚶 席を離れたため終了", cut_at=a.get("cut_at"), reason=label)
+            else:
+                _finish_focus("🎮 ゲームを開いたため終了")
     return acts
 
 
@@ -307,12 +226,21 @@ def widget_ping(body: schemas.WidgetPing | None = None):
     presence_warn：計測中で、カメラで席にいた分として数えられていないとき（カメラが使えない・暗い・授業中など）の
     短い注意（services/presence.status_now。小窓が「記録中」の代わりに出す）。数えているとき・試運転中は空。
     presence_mode：在席判定の段階 off／trial（試運転）／on（本番）。trial のときは試運転が終わる日
-    presence_from（YYYY-MM-DD。決まっていなければ空）も返す。小窓は「記録中」の横に出す"""
+    presence_from（YYYY-MM-DD。決まっていなければ空）も返す。小窓は「記録中」の横に出す。
+    live：計測中の「計測 ○分／数えた ○分」と、いま数えているか・何分前から数えていないか（services/counting.live_view。
+    計測していなければ欄が無い）。presence_warn はその short（判定の出そろった分が続けて数えられていない長さで出す）"""
     body = body or schemas.WidgetPing()   # 中身のない ping も受け付ける
     widget.update(body, clock.timestamp())
     activity.note_timer(widget.running, widget.started())   # 勉強ではない状態の判定は、タイマーの間だけ
     # 自動の計測（services/autotimer）は本体が区間を決めて保留にするので、手のタイマーの区間（widget_sessions）には入れない
+    refused = False
     if widget.running and not widget.auto_id:
+        try:
+            with SessionLocal() as db:
+                refused = _refuse_during_focus(db)
+        except Exception:
+            logger.exception("集中モードの状態を読めません")
+    if widget.running and not widget.auto_id and not refused:
         # 本体の時計で「ping が続いていた区間」を記録する（記録の分数を確かめるため：widget_sessions）
         observed = 0
         try:
@@ -327,17 +255,21 @@ def widget_ping(body: schemas.WidgetPing | None = None):
                 _auto_complete_while_running(widget.task, observed)
             except Exception:
                 logger.exception("計測中の習慣の自動完了に失敗しました（次の ping でやり直します）")
-    warn, mode, since = "", "", ""
+    warn, mode, since, live = "", "", "", None
     if widget.running:
         try:
             with SessionLocal() as db:
-                st = presence.status_now(db)
-                warn, mode = st["warn"], st["mode"]
+                live = _live(db, clock.timestamp())
+                # 注意は「判定の出そろった分」が続けて数えられていない長さで出す（最後の1サンプルで点滅させない。2026-12-01）
+                warn, mode = (live or {}).get("short", ""), (live or {}).get("mode", "")
                 if mode == "trial":
                     since = presence.mode_info(crud.get_all_settings(db)).get("trial_until", "")
         except Exception:
             logger.exception("在席の確かめの様子を読めません（小窓には注意を出しません）")
-    return {"ok": True, "presence_warn": warn, "presence_mode": mode, "presence_from": since}
+    out = {"ok": True, "presence_warn": warn, "presence_mode": mode, "presence_from": since}
+    if live:
+        out["live"] = live
+    return out
 
 
 # PC の計測の状態（pc_timer_state / pc_timer_stop）を渡すので、gcal_sync ではなくここに置く
@@ -365,6 +297,13 @@ def widget_state(body: schemas.WidgetPing):
     activity.note_timer(widget.running, widget.started(), now)
     # 自動の計測は手のタイマーの区間（widget_sessions）に入れない（始まり・終わりとも）
     manual = (body.running and not widget.auto_id) or (not body.running and was_running and not was_auto)
+    if applied and manual and body.running:
+        try:
+            with SessionLocal() as db:
+                if _refuse_during_focus(db):
+                    manual = False   # 集中モード中に始めた小窓：区間に入れない（記録せずに止める）
+        except Exception:
+            logger.exception("集中モードの状態を読めません")
     if applied and manual:
         try:
             with SessionLocal() as db:
@@ -376,6 +315,78 @@ def widget_state(body: schemas.WidgetPing):
         except Exception:
             logger.exception("小窓の計測区間の記録に失敗しました（次の知らせ・ping でやり直します）")
     return {"ok": True, "applied": applied}
+
+
+# ---------- 計測中の「数える分」（services/counting。2026-12-01） ----------
+def _live_intervals(db: Session, now_ts: float) -> tuple[str, list[tuple[float, float]]]:
+    """いま動いている計測の区間 (出どころ, [(始め, 終わり)])。計測していなければ ("", [])。
+    小窓の手のタイマーは本体が確かめた区間（記録のときと同じ widget_sessions）、自動のタイマー・アプリの集中モード・
+    iPhone のタイマーは始めた時刻からいままで（それぞれの記録と同じ区間の取り方）"""
+    if widget.shown_running(now_ts):
+        if widget.auto_id:
+            st = widget.started()
+            return "widget", ([(st, now_ts)] if st else [])
+        return "widget", widget_sessions.observed_intervals(db, now_ts)
+    st = crud.focus_view(db)
+    if st.get("page") == "active" and st.get("current_task") and st.get("start_time"):
+        start = max(float(st["start_time"]), now_ts - sessions.MAX_LOG_MINUTES * 60)
+        return "app", [(start, now_ts)]
+    ph = gcal_sync.phone_timer_state()
+    if ph.get("running") and ph.get("started_at"):
+        start = max(float(ph["started_at"]), now_ts - sessions.MAX_LOG_MINUTES * 60)
+        return "phone", [(start, now_ts)]
+    return "", []
+
+
+def _live(db: Session, now_ts: float) -> dict | None:
+    """計測中の様子（services/counting.live_view ＋ 出どころ・自動の計測か）。計測していなければ None"""
+    source, intervals = _live_intervals(db, now_ts)
+    if not source:
+        return None
+    out = counting.live_view(db, intervals, now_ts)
+    out.update({"running": True, "source": source, "auto": bool(source == "widget" and widget.auto_id)})
+    return out
+
+
+@router.get("/api/timer/live")
+def timer_live(db: Session = Depends(get_db)):
+    """計測中の「計測 ○分／数えた ○分」と、いま数えているか・何分前から数えていないか・理由（services/counting.live_view）。
+    アプリ（ホーム・集中モード・習慣の全画面ロック）が計測中に約15秒ごとに読む。計測していなければ {"running": false}。
+    auto（自動のタイマー）は答えるまで何にも数えない（数える分は「答えたら数える分」の目安）。
+    読むだけ（写真の疑いの途中の判定を書いても commit しない）"""
+    live = _live(db, clock.timestamp())
+    db.rollback()
+    return live or {"running": False}
+
+
+# ---------- 😮‍💨 疲れた（2026-12-03 依頼者の決定 5。記録だけ・タイマーは止めない） ----------
+@router.post("/api/fatigue")
+def fatigue_mark(db: Session = Depends(get_db)):
+    """計測中に「疲れた」を押した：いま計測している項目・始めてからの分・その時点の数えた分を本体が調べて残す。
+    小窓の計測を先に見て、無ければアプリの集中モード。計測していなければ 409。押しまちがいは DELETE /api/fatigue/{id}"""
+    now = clock.timestamp()
+    if widget.measuring(now) and not widget.stopping(now):
+        task = autotimer.TASK_LABEL if widget.auto_id else widget.task
+        source, category, started = "widget", "勉強", widget.started()
+        sheet_id = "" if widget.auto_id else widget_store.peek_sheet_pick(widget.task)
+    else:
+        st = crud.focus_view(db)
+        cur = st.get("current_task") or {}
+        if not (st.get("page") == "active" and cur and st.get("start_time")):
+            raise HTTPException(status_code=409, detail="計測していません（「疲れた」は計測中に押します）")
+        task, source, category = str(cur.get("タスク") or ""), "app", str(cur.get("カテゴリ") or "")
+        started, sheet_id = float(st["start_time"]), str(cur.get("sheet_task_id") or "")
+    credited = None
+    try:
+        live = _live(db, now)
+        credited = int(live["credited_min"]) if live and live.get("credited_min") is not None else None
+    except Exception:
+        logger.exception("「疲れた」の時点の数えた分を読めません（記録は残します）")
+    db.rollback()   # 計測の様子を読んだだけ（写真の疑いの途中の判定などを書かない）
+    row = fatigue.add(db, ts=now, source=source, task=task, category=category, sheet_task_id=sheet_id,
+                      started_ts=started, credited_min=credited)
+    db.commit()
+    return {"ok": True, **fatigue.mark_dict(row), "undo_sec": fatigue.UNDO_SEC}
 
 
 @router.get("/api/widget/command")
@@ -396,6 +407,9 @@ def widget_command(ack: int | None = None):
     r = autotimer.rev()
     if r:
         out["auto_rev"] = r   # 自動の計測の保留が変わった合図（小窓は /api/autotimer/pending を読み直す）
+    cal = calibration_cue.cue(clock.timestamp())
+    if cal:
+        out["calibration"] = cal   # 在席の調整の合図（調整の間と終わった直後だけ。小窓は札と短い音で知らせる）
     return out
 
 
@@ -409,7 +423,7 @@ def _auto_notice(notice_id: str) -> bool:
 
 
 @router.post("/api/widget/start")
-def widget_start(body: schemas.WidgetStart | None = None):
+def widget_start(body: schemas.WidgetStart | None = None, db: Session = Depends(get_db)):
     """アプリから小窓のタイマーを開始させる（習慣の全画面ロックの「小窓で開始」）。
     小窓が閉じていれば起動する。指示は小窓が起動後に /api/widget/command で受け取る（90秒で失効）"""
     task = (body.task if body else "").strip()
@@ -417,6 +431,13 @@ def widget_start(body: schemas.WidgetStart | None = None):
         raise HTTPException(status_code=422, detail="task を指定してください")
     if widget.measuring() and not widget.auto_id:
         raise HTTPException(status_code=409, detail=f"小窓は「{widget.task}」を計測中です")
+    focus = _focus_task(db)
+    if focus:   # 同じ時間を二重に数えない（2026-12-01）
+        raise HTTPException(status_code=409, detail=f"アプリの集中モードで「{focus}」を計測中です。"
+                                                    "集中モードを終えてから小窓で始めてください")
+    widget_store.forget_stop()
+    # シートの行の ▶ から始めた：記録が届いたらこのやることに結び付ける（2026-12-03）
+    widget_store.remember_sheet_pick(task, (body.sheet_task_id if body else "").strip())
     # 自動の計測の間なら、それを止めて（保留にして）手のタイマーに切り替える
     widget.set_command(start=task, replace_auto=bool(widget.measuring() and widget.auto_id))
     launched = widget_show()
@@ -462,7 +483,14 @@ def widget_status():
         "auto": bool(running and widget.auto_id),   # 自動のタイマーが計測中（答えるまで何にも数えない）
         # 記録が増えるたびに変わる番号（小窓・スマホから止めて記録したとき、アプリが今日の勉強・習慣を読み直す合図）
         "rev": sessions.record_rev(),
+        # 開始の指示が小窓に届かないまま期限で失効した（{task, at}。画面は「始まりませんでした」と出す）
+        "start_failed": widget.start_failed(now),
     }
+    # 本体が手のタイマーを止めた（席を離れた等）：理由・時刻と、記録できていれば「計測 ○分・数えたのは ○分」。
+    # アプリは「続きから始める」を出す（新しい計測を始めたら消える）
+    last = last_stop_view()
+    if last and not running:
+        out["last_stop"] = last
     # 小窓が動いていなければ、iPhone のタイマー（Apps Script 経由・約30秒ごと更新）を表示に使う
     if not running:
         ph = gcal_sync.phone_timer_state()
@@ -473,9 +501,20 @@ def widget_status():
     return out
 
 
+def _widget_process_running() -> bool:
+    """小窓のプロセスがこの PC で動いているか（appctl の判定。ping が途切れていても動いていることがある：
+    PC の復帰直後・本体の再起動直後。2026-12-01：2つ目の小窓を起動していた）"""
+    try:
+        ctl = config.appctl()
+        return bool(ctl.running(ctl.WIDGET))
+    except Exception:
+        logger.exception("小窓のプロセスを確かめられません（動いていない扱いで起動します）")
+        return False
+
+
 @router.post("/api/widget/show")
 def widget_show():
-    if widget.alive():
+    if widget.alive() or _widget_process_running():
         return {"ok": True, "already": True}
     if not WIDGET_SCRIPT.exists():
         raise HTTPException(status_code=404, detail="quick_widget.py が見つかりません")

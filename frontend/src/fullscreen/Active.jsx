@@ -12,6 +12,9 @@ import { BASE_TITLE } from '../lib/constants.js'
 import { usePolicy } from '../lib/sharedPoll.js'
 import { fmtMS } from '../lib/format.js'
 import { useAsyncAction } from '../lib/useAsyncAction.js'
+import { liveCounts, useTimerLive } from '../lib/timerLive.js'
+import CountedLive from '../components/CountedLive.jsx'
+import FatigueButton from '../components/FatigueButton.jsx'
 
 const fmt = (ms) => fmtMS(ms / 1000)
 
@@ -29,6 +32,10 @@ function Active({ state, compactMode, setCompactMode, onStateChange, showToast }
   const remain = Math.max(0, endMs - now)
   const overtime = Math.max(0, now - endMs)  // 規定時間後の延長分（終了を押すまで記録される）
   const finished = t ? now >= endMs : false
+  // 計測 ○分／数えた ○分（本体の数える分＝席にいた時間）と、数えていないときの理由（2026-12-01）
+  const live = useTimerLive(!!t)
+  const liveSec = t ? Math.max(0, Math.floor((now - startMs) / 1000)) : 0
+  const counts = liveCounts(live, liveSec, now)
 
   // タブタイトル（他の作業中でも残り時間が分かる）
   const title = !t
@@ -91,6 +98,8 @@ function Active({ state, compactMode, setCompactMode, onStateChange, showToast }
           ) : (
             <div className="compact-stoic">集中モード実行中...</div>
           )}
+          <CountedLive counts={counts} />
+          <FatigueButton showToast={showToast} className="u-mt8" />
         </div>
       </div>
     )
@@ -122,6 +131,10 @@ function Active({ state, compactMode, setCompactMode, onStateChange, showToast }
           {'予定時間: ？？？ 分\n（見事達成するまで終了ボタンは出現しません）'}
         </div>
       )}
+
+      <CountedLive counts={counts} className="u-mt8" />
+      {/* 疲れた：どこで疲れたかの記録だけ（タイマーは止めない。2026-12-03 決定 5） */}
+      <FatigueButton showToast={showToast} className="u-mt8" />
 
       <div className="hr" />
 

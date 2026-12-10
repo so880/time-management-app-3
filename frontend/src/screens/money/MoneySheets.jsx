@@ -36,7 +36,7 @@ function Tool({ id }) {
   // 取り込みのあとは記録と設定（店名の学習）を読み直す。失敗は知らせる
   const reloadAll = () => runAction(showToast, async () => { reload(); onSettingsChange(await api.getSettings()) })
   switch (id) {
-    case 'add': return <AddForm cats={cats} onAdded={reload} showToast={showToast} aiOn={aiOn} />
+    case 'add': return <AddForm cats={cats} onAdded={reload} aiOn={aiOn} />
     case 'sort': return <SortUncategorized entries={entries} cats={cats} onChanged={reload} showToast={showToast} />
     case 'amazon': return <AmazonMatch entries={entries} cats={cats} onChanged={reload} showToast={showToast} />
     case 'csv': return <CsvImport entries={entries} cats={cats} shopMap={shopMap} onImported={reloadAll} showToast={showToast} />

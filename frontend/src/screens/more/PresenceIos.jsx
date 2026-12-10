@@ -3,13 +3,15 @@
 //        → 習慣ごとの設定（画角外・カメラ停止・記録だけ）
 // 画像は保存せず、PC の外に出ない（時刻入り静止画の記録は 2026-11-19 に廃止）。在席判定は「顔が映っているか」だけで、何をしているかは見ない。
 // 在席の確かめ（2026-11-10）：習慣の完了・ゲームの勉強目標に数えるのは、タイマーの分のうちカメラで席にいた分だけ
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useAlive } from '../../lib/useAlive.js'
 import * as api from '../../api.js'
 import { usePolling } from '../../lib/usePolling.js'
 import { hmToMin } from '../../lib/format.js'
 import { gameWindowText } from '../../lib/constants.js'
 import { usePolicy } from '../../lib/sharedPoll.js'
 import { errorText, useAsyncAction } from '../../lib/useAsyncAction.js'
+import { confirmDialog } from '../../lib/confirm.js'
 import { MINUTE_LABEL, habitCountText, statusTone } from '../../lib/presence.js'
 import PresencePreview from './PresencePreview.jsx'
 import PresenceCalibration from './PresenceCalibration.jsx'
@@ -68,11 +70,7 @@ function PresenceIos({ showToast }) {
   const monitorText = gameWindowText(policy)
   const [testing, setTesting] = useState(false)   // 📷 カメラ確認の結果待ち（最長約25秒）
   // 画面を閉じたら、カメラ確認の待ち（3 秒ごとの読み込み）をやめる
-  const alive = useRef(true)
-  useEffect(() => {
-    alive.current = true
-    return () => { alive.current = false }
-  }, [])
+  const alive = useAlive()
 
   // 裏の読み込み（失敗しても知らせない。前の表示のまま）
   const load = useCallback(async () => {
@@ -83,7 +81,7 @@ function PresenceIos({ showToast }) {
       if (!alive.current) return
       setCfg(c); setDay(d); setWeek(w); setOpts(o)
     } catch { /* 次の読み込みで直る */ }
-  }, [])
+  }, [alive])
   // 30秒ごとに読み直す
   usePolling(load, 30000, [load])
 
@@ -107,8 +105,8 @@ function PresenceIos({ showToast }) {
 
   const save = (body) => run(async () => { setCfg(await api.setPresenceConfig(body)); await load() })
   // 試運転に戻す（数える分が増える＝弱める変更：制限中は本体が 423 で断る・翌日から）
-  const stopEnforce = () => {
-    if (!window.confirm('在席判定を明日から試運転に戻しますか？（席にいなかった時間も数えるようになります）')) return
+  const stopEnforce = async () => {
+    if (!(await confirmDialog('在席判定を明日から試運転に戻しますか？（席にいなかった時間も数えるようになります）'))) return
     run(async () => { setCfg(await api.stopPresenceEnforce()); await load() })
   }
 

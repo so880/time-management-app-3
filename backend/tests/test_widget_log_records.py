@@ -220,13 +220,13 @@ def test_short_segments_count_as_zero(db):
     widget_sessions.observe(db, "数学", now=now - 10)
     widget_sessions.observe(db, "数学", now=now)
     assert widget_sessions.observed_seconds(db, now) == 0
-    assert widget_sessions.claim_minutes(db, now) == 0
+    assert widget_sessions.claim(db, now)[0] == 0
     widget_sessions.reset_cache()
     t0 = now + 1000
     for t in (t0, t0 + 20, t0 + 40, t0 + 59):
         widget_sessions.observe(db, "数学", now=t)
     assert widget_sessions.observed_seconds(db, t0 + 59) == 59
-    assert widget_sessions.claim_minutes(db, t0 + 59) == 0
+    assert widget_sessions.claim(db, t0 + 59)[0] == 0
 
 
 def _other(db):
@@ -251,11 +251,11 @@ def test_memory_is_updated_only_after_commit(db):
 def test_claim_rolled_back_can_be_claimed_again(db):
     now = time.time()
     _ping_for(db, 30, now)
-    assert widget_sessions.claim_minutes(db, now) == 30
+    assert widget_sessions.claim(db, now)[0] == 30
     db.rollback()                                               # 記録に失敗した
-    assert widget_sessions.claim_minutes(db, now) == 30         # 区間は使われていない
+    assert widget_sessions.claim(db, now)[0] == 30         # 区間は使われていない
     db.commit()
-    assert widget_sessions.claim_minutes(db, now) == 0
+    assert widget_sessions.claim(db, now)[0] == 0
 
 
 def test_concurrent_claims_do_not_use_same_segment(db):
@@ -263,11 +263,11 @@ def test_concurrent_claims_do_not_use_same_segment(db):
     now = time.time()
     _ping_for(db, 30, now)
     other = _other(db)
-    assert widget_sessions.claim_minutes(db, now) == 30
-    assert widget_sessions.claim_minutes(other, now) == 0
+    assert widget_sessions.claim(db, now)[0] == 30
+    assert widget_sessions.claim(other, now)[0] == 0
     db.commit()
     other.rollback()
-    assert widget_sessions.claim_minutes(other, now) == 0       # commit 後は使用済み
+    assert widget_sessions.claim(other, now)[0] == 0       # commit 後は使用済み
     other.close()
 
 

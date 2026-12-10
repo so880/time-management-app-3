@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import * as api from '../api.js'
 import { useAsyncAction } from '../lib/useAsyncAction.js'
+import { CountedSummary } from '../components/CountedLive.jsx'
 
 const OPTS = ['未記入', '1', '2', '3', '4', '5']
 
@@ -53,6 +54,7 @@ function Review({ state, onStateChange, onLogsChanged, showToast }) {
       <div className="caption">
         【{pr.cat ?? ''}】{pr.task ?? ''} ／ 経過 {pr.em ?? 0} 分
       </div>
+      <CountedSummary c={pr.counted} />
 
       <div className="u-my12">
         <label>

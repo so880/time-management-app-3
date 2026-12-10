@@ -23,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import clock, crud, models, money_api, policy, sessions
-from .services import assignments, quota
+from .services import assignments, pc_timers, quota
 from .textnorm import similar, title_key
 
 logger = logging.getLogger(__name__)
@@ -158,8 +158,21 @@ def _import_study(db: Session, item: dict, ts: float) -> bool:
             "at": clock.now().strftime("%Y-%m-%d %H:%M"), "task": task, "minutes": minutes,
             "reason": "習慣のタイマーはスマホから始められません（PC の前で始めてください）"})
         return True
-    sessions.record_session(db, category="勉強", content=f"📱 {task}", minutes=minutes, end_ts=ts,
-                            bgm="スマホ", habit=False)
+    # PC で計測していた時間（小窓・集中モード・自動のタイマー・PC の記録）と重なった分は数えない（2026-12-01：
+    # 同じ時間を二重に数えない。iPhone の開始そのものは Apps Script の側でしか断れない）
+    minutes = sessions.clamp_minutes(minutes)
+    start = ts - minutes * 60
+    parts = pc_timers.subtract(start, ts, pc_timers.pc_intervals(db, start, ts))
+    kept = int(round(sum(b - a for a, b in parts), 3) // 60)
+    note = ""
+    if kept < minutes:
+        note = f"PC で計測していた {minutes - kept}分は数えません（同じ時間を二重に数えないため）"
+    if kept <= 0:
+        crud.add_log(db, datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S"), "メモ",
+                     f"📱 {task}（{minutes}分）は PC の計測と同じ時間だったので数えませんでした", "スマホ", 0, note=note)
+        return True
+    sessions.record_session(db, category="勉強", content=f"📱 {task}", minutes=kept, end_ts=ts,
+                            bgm=sessions.PHONE_BGM, habit=False, note=note, intervals=parts)
     return True
 
 

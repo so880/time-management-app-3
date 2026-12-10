@@ -8,6 +8,7 @@
 「あとで決める」で選ぶのに2分以上かかったときに 0分になっていた）。
 """
 import time
+from datetime import datetime
 
 from . import state
 from .clock import elapsed_seconds, record_minutes
@@ -223,7 +224,10 @@ class CommandInbox:
                     return ("auto_stop", str(reply["auto_note"]))   # 保留を作ったか・作らなかった理由を出す
                 return ("stop",)
             if reply.get("record_reason"):
-                return ("forced_stop", {"reason": str(reply["record_reason"]), "cut_at": reply.get("cut_at")})
+                forced = {"reason": str(reply["record_reason"]), "cut_at": reply.get("cut_at")}
+                if reply.get("resume"):
+                    forced["resume"] = True   # 席を離れて止めた：同じ項目のまま（▶ で続きから）
+                return ("forced_stop", forced)
             return ("stop",)
         task = str(reply.get("start") or "").strip()
         if task and running and reply.get("replace_auto"):
@@ -269,21 +273,61 @@ def recorded_minutes(item, reply):
     return int(item.get("minutes") or 0)
 
 
+def counted_note(reply):
+    """記録の返事の counted（本体の services/counting.summary）→ (短い文, 詳しい文)。
+    短い文は面の1行用「数えたのは 6分」、詳しい文は札用「計測 205分のうち、数えたのは 6分。数えなかった内訳：…」。
+    全部数えた・古い本体で欄が無いときは ("", "")"""
+    c = reply.get("counted") if isinstance(reply, dict) else None
+    if not isinstance(c, dict) or int(c.get("uncounted_min") or 0) <= 0:
+        return "", ""
+    return f"数えたのは {int(c.get('credited_min') or 0)}分", str(c.get("text") or "")
+
+
 def record_message(item, reply):
-    """記録したあとに面に出す文（本体が記録した分数で書く）"""
+    """記録したあとに面に出す文（本体が記録した分数で書く）。数えなかった分があれば「数えたのは ○分」も出す
+    （内訳は札：counted_ui。2026-12-01）"""
     sent = int(item.get("minutes") or 0)
     got = recorded_minutes(item, reply)
     task = item.get("task") or DEFAULT_TASK
     if got <= 0:
-        return "記録できませんでした（本体が計測を確認できません）"
+        why = reply.get("reason") if isinstance(reply, dict) else ""
+        if why == "short":
+            return "1分未満の計測なので記録しませんでした"
+        return "記録できませんでした（本体が計測を確認できません。小窓と本体のつながりが切れていた可能性があります）"
+    short, _full = counted_note(reply)
+    if short:
+        return f"「{task}」{got}分を記録・{short}"
     if got < sent:
         return f"「{task}」{got}分を記録（{sent}分のうち本体が確認できた分）"
     return f"「{task}」{got}分を記録しました"
 
 
+def live_counted(live, elapsed_sec, auto=False):
+    """計測中の (計測の分, 数えた分)（本体の ping の返事 live：services/counting.live_view）。
+    計測の分は小窓の経過時間（いちばん新しい）、数えた分は本体の「いま止めたら数える分」（計測の分を超えない）。
+    試運転・在席判定オフの日は計測した分＝数える分。live が無い（古い本体）・自動の計測（答えるまで数えない）なら None"""
+    if auto or not isinstance(live, dict):
+        return None
+    measured = max(0, int(elapsed_sec or 0)) // 60
+    credited = int(live.get("credited_min") or 0) if live.get("gating") else measured
+    return measured, max(0, min(credited, measured))
+
+
+def live_counted_text(live, elapsed_sec, auto=False, short=False):
+    """「計測 25分／数えた 18分」（short なら「数えた 18分」）。出せなければ空"""
+    pair = live_counted(live, elapsed_sec, auto)
+    if pair is None:
+        return ""
+    return f"数えた {pair[1]}分" if short else f"計測 {pair[0]}分／数えた {pair[1]}分"
+
+
 def forced_message(reason, item, reply):
-    """本体が自動で止めて記録したあとに面に出す文（止めた理由＋本体が記録した分数）"""
-    return f"{reason}ので止めました。{record_message(item, reply)}"
+    """本体が自動で止めて記録したあとに面に出す文（止めた理由＋止めた時刻（記録の区切り）＋本体が記録した分数）"""
+    at = item.get("at")
+    when = ""
+    if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 86400 * 2:
+        when = f" {datetime.fromtimestamp(float(at)).strftime('%H:%M')} で"
+    return f"{reason}ので{when}止めました。{record_message(item, reply)}"
 
 
 def presence_mode_text(mode, since=""):

@@ -42,15 +42,6 @@ export function dueLabel(daysLeft) {
   return `${daysLeft}日後まで`
 }
 
-// 経過秒 → "12:05" / "1:02:05"
-export function clockText(sec) {
-  const s = Math.max(0, Math.floor(sec || 0))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const ss = String(s % 60).padStart(2, '0')
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
-}
-
 // 急ぎのやること：まだ終わっていない必須・解放の条件に入る習慣と、期限の近いルーレット項目
 export function urgentItems(summary) {
   if (!summary) return { must: [], habits: [], due: [] }
@@ -65,4 +56,18 @@ export function urgentItems(summary) {
 export function remainingCount(summary) {
   const u = urgentItems(summary)
   return u.must.length + u.habits.length
+}
+
+// 止めたあとの知らせ（最後の記録・PC で答えるまで数えない自動の計測）。無ければ ''
+// スマホのホームからの開始を本体が断った（409：小窓・集中モードで計測中など）ときの文。理由は本体の文をそのまま
+export function startRefusedText(task, err) {
+  return `「${task}」は始まりませんでした：${err?.message || '理由が分かりません（PC が動いているか確かめてください）'}`
+}
+
+export function afterStopText(summary) {
+  const parts = []
+  const r = summary?.last_record
+  if (r) parts.push(`最後の記録：「${r.task}」計測 ${r.minutes}分／数えた ${r.credited}分（${r.at}）`)
+  if (summary?.auto_pending > 0) parts.push(`自動の計測 ${summary.auto_pending}件は、PC で答えるまで数えません（今日中）`)
+  return parts.join('。')
 }

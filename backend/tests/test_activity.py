@@ -11,13 +11,12 @@
 from datetime import datetime, time as dtime
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app import clock, crud, main, models, policy, sessions, worker_secret
-from app.database import get_db
+from app import clock, crud, models, policy, sessions
 from app.services import activity, presence, quota
 
-WORKER_HEADERS = {worker_secret.HEADER: "test-worker-secret"}   # conftest が入れる合言葉
+from .conftest import WORKER_HEADERS
+
 
 BASE = {"face_w": 0.2, "shoulder_w": 0.4, "head_pitch": 0.1, "head_drop": 0.8, "face_cy": 0.4}
 TH = {"phone_score": 0.6, "pitch_down": 0.15, "face_ratio": 0.8, "shoulder_ratio": 0.85,
@@ -26,22 +25,6 @@ TH = {"phone_score": 0.6, "pitch_down": 0.15, "face_ratio": 0.8, "shoulder_ratio
 
 def _at(h, m=0, s=0):
     return datetime.combine(clock.today(), dtime(h, m, s))
-
-
-@pytest.fixture()
-def at_time(monkeypatch):
-    def freeze(when: datetime) -> datetime:
-        monkeypatch.setattr(clock, "now", lambda: when)
-        monkeypatch.setattr(clock, "timestamp", lambda: when.timestamp())
-        return when
-    return freeze
-
-
-@pytest.fixture()
-def client(db):
-    main.app.dependency_overrides[get_db] = lambda: db
-    yield TestClient(main.app, base_url="http://127.0.0.1")
-    main.app.dependency_overrides.clear()
 
 
 def study(**kw):

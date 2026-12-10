@@ -6,6 +6,7 @@ import { daysBetween, fmtMD } from '../../lib/format.js'
 import { runAction, useAsyncAction } from '../../lib/useAsyncAction.js'
 import { useToday } from '../../lib/useToday.js'
 import { confirmCheck } from './model.js'
+import { RECENT_DAYS } from '../../lib/studyDays.js'
 import RemainTime from './RemainTime.jsx'
 import Stepper from './Stepper.jsx'
 import HBar from './HBar.jsx'
@@ -18,7 +19,7 @@ export default function MoreContent({ home, onClose }) {
   const { brief, setBrief, dueSoon } = day
   const { check, periodic, periodicDue } = todo
   const {
-    todayMin, target, streak, presence, goals, h, m, setH, setM, lockTarget,
+    todayMin, todayMeasuredMin, target, streak, recentDays, presence, goals, h, m, setH, setM, lockTarget,
     weekDays, weekMax, weekTotal, bars, dayRates, recent,
   } = study
   const today = useToday()
@@ -67,9 +68,12 @@ export default function MoreContent({ home, onClose }) {
   const studyGroup = (
     <HmGroup title="今日の勉強">
       <HmRow className="hm-kv" title="目標" trail={`${target}分${state.target_locked ? '' : '（仮）'}`} />
-      <HmRow className="hm-kv" title="今日" sub={brief ? `昨日 ${brief.study.yesterday_min}分` : null} trail={`${todayMin}分`} />
+      <HmRow className="hm-kv" title="今日（席にいた時間）"
+             sub={[todayMeasuredMin !== todayMin ? `計測 ${todayMeasuredMin}分` : '', brief ? `昨日 ${brief.study.yesterday_min}分` : ''].filter(Boolean).join('・') || null}
+             trail={`${todayMin}分`} />
       <HmRow className="hm-kv" title="まだ勉強できる時間" trail={<RemainTime settings={settings} />} />
-      <HmRow className="hm-kv" title="連続" trail={`${streak}日`} />
+      <HmRow className="hm-kv" title={`直近${RECENT_DAYS}日で勉強した日`} sub={streak > 0 ? `いま ${streak}日続いています` : null}
+             trail={`${recentDays}日`} />
       <HmRow className="hm-kv" title="気分転換" trail={`${study.refreshMin}分`} />
       {cam?.enabled && (
         <button type="button" className="hm-row hm-row-btn hm-disclosure hm-kv" onClick={() => { onClose(); onOpenPage('presence') }}>
@@ -129,8 +133,8 @@ export default function MoreContent({ home, onClose }) {
     </HmGroup>
   )
   const weekGroup = (
-    <HmGroup title="今週の勉強" footer={`合計 ${weekTotal}分`}>
-      <div className="hm-week" role="img" aria-label={weekDays.map((x) => `${x.label} ${x.min}分`).join('、')}>
+    <HmGroup title="今週の勉強（席にいた時間）" footer={`合計 ${weekTotal}分（計測 ${weekDays.reduce((a, x) => a + x.measured, 0)}分）`}>
+      <div className="hm-week" role="img" aria-label={weekDays.map((x) => `${x.label} ${x.min}分（計測 ${x.measured}分）`).join('、')}>
         {weekDays.map((x) => (
           <div key={x.key} className={'hm-wcol' + (x.isToday ? ' today' : '')}>
             <span className="hm-wval">{x.min > 0 ? x.min : ''}</span>

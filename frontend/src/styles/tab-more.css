@@ -24,7 +24,6 @@ body .sft button.odw {
   --b-bg: var(--row-bg); --b-bg-h: var(--row-bg-hover); --b-fg: var(--label); --b-press: 0.97;
   font-weight: 400; font-size: var(--fs-body); line-height: var(--lh-body);
 }
-body .sft button.odw:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ic) 40%, transparent); }
 .odw-top { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--label-2); font-size: var(--fs-subhead); font-weight: 600; }
 .odw-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .odw-chev { color: var(--label-3); flex: 0 0 auto; transition: transform 0.4s var(--spring); }
@@ -137,14 +136,8 @@ body .sft button.sft-back svg { width: 20px; height: 20px; }
    段差：まとまりの見出し（22px・太字・まとまりの色）＞ 面の中の大きな値（28px 以上）＞ 面の名前（13px・控えめ） */
 .odash { padding-bottom: 2px; }
 .sft .odash-title { margin-bottom: var(--sp-3); }
-.odash-sec {
-  background: color-mix(in srgb, var(--gc) 7%, var(--bg-grouped));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gc) 16%, transparent);
-}
 .sft .odash-sh { margin: 2px 6px 10px; font-size: var(--fs-title2); line-height: var(--lh-title2); font-weight: 700; letter-spacing: -0.01em; }
 .odash-sh i { width: 10px; height: 10px; }
-body .sft button.odw { box-shadow: none; }
-body .sft button.odw:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ic) 35%, transparent); }
 .odw .odw-title { color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); font-weight: 500; }
 .odw-top { min-height: 18px; }
 .odw-chev { width: 12px; height: 12px; }

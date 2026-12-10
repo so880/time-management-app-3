@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { initialState, isLocalHost, newerClaim, readClaim, step } from '../lib/tabGuard.js'
+import { initialState, isLocalHost, newerClaim, pingBody, readClaim, step } from '../lib/tabGuard.js'
 
 // 出来事を順に流して、最後の状態と、それぞれのやることを返す
 function play(events, state = initialState()) {
@@ -132,5 +132,15 @@ describe('isLocalHost', () => {
     expect(isLocalHost('localhost')).toBe(true)
     expect(isLocalHost('127.0.0.1')).toBe(true)
     expect(isLocalHost('my-pc.tail1234.ts.net')).toBe(false)
+  })
+})
+
+describe('pingBody（本体への知らせに画面の番号を付ける。2026-12-04）', () => {
+  it('番号を数にして送る。無い・おかしいときは null', () => {
+    expect(pingBody('5173')).toEqual({ port: 5173 })
+    expect(pingBody('5174')).toEqual({ port: 5174 })
+    expect(pingBody('')).toEqual({ port: null })
+    expect(pingBody('abc')).toEqual({ port: null })
+    expect(pingBody('70000')).toEqual({ port: null })
   })
 })

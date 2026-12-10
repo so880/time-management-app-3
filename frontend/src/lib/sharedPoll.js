@@ -51,7 +51,7 @@ function createSharedPoll(fetcher, { intervalMs, events = [] }) {
 }
 
 // 本体の決まりの一覧（GET /api/policy）：起動中は変わらないので、最初に使われたときに 1 回だけ読む。
-// 読めない（古い本体で 404・本体が止まっている）・読み込み中は予備の値（lib/constants.js POLICY_FALLBACK）。
+// 読めない（本体が止まっている）・読み込み中は予備の値（lib/constants.js POLICY_FALLBACK）。
 // 項目が欠けていても、その項目だけ予備の値で埋める
 let policySnap = POLICY_FALLBACK
 let policyAsked = false

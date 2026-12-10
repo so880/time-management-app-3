@@ -4,7 +4,7 @@
    - 変数（--*）は tokens.css
    ===================================================================== */
 
-/* ===== 全体の基本スタイル（既存 components/styles.py のトーンを踏襲） ===== */
+/* ===== 全体の基本スタイル ===== */
 :root {
   font-family: 'Segoe UI', 'Hiragino Sans', 'Meiryo', Tahoma, sans-serif;
   color: #ffffff;
@@ -23,35 +23,22 @@ body {
 }
 
 
-/* ===== ボタン（既存トーン：緑枠・ホバーで反転） ===== */
+/* ===== ボタン（大きさと文字。枠・色・角・動きは下の body.liquid-glass button。body.liquid-glass は App が常に付ける） ===== */
 button {
-  border-radius: 8px;
-  border: 2px solid var(--green);
-  background-color: rgba(0,0,0,0.5);
-  color: var(--green);
   font-weight: bold;
   font-size: 1.05rem;
   padding: 8px 14px;
   cursor: pointer;
-  backdrop-filter: blur(5px);
-  transition: all 0.3s ease;
   font-family: inherit;
 }
-button:hover { background-color: var(--green); color: #000; box-shadow: 0 0 15px rgba(76,175,80,0.8); }
-button.primary { border-color: var(--red); color: var(--red); }
-button.primary:hover { background-color: var(--red); color: #fff; box-shadow: 0 0 15px rgba(255,75,75,0.8); }
 button.big {
   font-size: 1.7rem;
   padding: 20px 24px;
-  border-width: 3px;
   width: 100%;
 }
 button.small { font-size: 0.9rem; padding: 4px 10px; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
-button.icon {
-  border-color: #777; color: #ccc; font-size: 0.95rem; padding: 6px 10px;
-}
-button.icon:hover { background: #444; color: #fff; box-shadow: none; }
+button.icon { font-size: 0.95rem; padding: 6px 10px; }
 
 /* ===== 入力 ===== */
 input, select, textarea {
@@ -63,26 +50,17 @@ input, select, textarea {
   font-size: 1rem;
   font-family: inherit;
 }
-input:focus, select:focus, textarea:focus { outline: 2px solid rgba(76,175,80,0.6); }
-input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--green); }
+input[type="checkbox"] { accent-color: var(--green); }
 input[type="range"] { accent-color: var(--green); padding: 0; }
 label { font-size: 0.95rem; }
 
 /* ===== 見出し・案内 ===== */
 h1 { text-shadow: 2px 2px 4px #000; }
 .caption { color: var(--old-sub); font-size: 0.82rem; }
-.info-box {
-  background: rgba(33,150,243,0.15); border: 1px solid #2196F3;
-  border-radius: 8px; margin: 8px 0;
-}
-.success-box {
-  background: rgba(76,175,80,0.18); border: 1px solid var(--green);
-  border-radius: 8px; margin: 8px 0;
-}
-.warn-box {
-  background: rgba(255,152,0,0.15); border: 1px solid #ff9800;
-  border-radius: 8px; margin: 8px 0;
-}
+/* 面の色・角・枠の色は下の body.liquid-glass .info-box など */
+.info-box { border: 1px solid #2196F3; margin: 8px 0; }
+.success-box { border: 1px solid var(--green); margin: 8px 0; }
+.warn-box { border: 1px solid #ff9800; margin: 8px 0; }
 /* 注意の短い文（Google 連携の「入力欄が保存済みと違います」など） */
 .warn-text { color: var(--warn-text); }
 
@@ -98,21 +76,17 @@ h1 { text-shadow: 2px 2px 4px #000; }
 .option-label {
   display: block;
   background: rgba(255,255,255,0.06);
-  border: 2px solid #555; border-radius: 10px;
+  border: 2px solid #555;
   padding: 16px 18px; margin-bottom: 10px;
-  font-size: 1.15rem; cursor: pointer; transition: all .15s;
+  font-size: 1.15rem; cursor: pointer;
 }
 .option-label:hover { background: rgba(255,255,255,0.13); }
-.option-label.selected {
-  background: rgba(76,175,80,0.4); border-color: var(--green);
-  box-shadow: 0 0 16px rgba(76,175,80,0.85); font-weight: bold;
-}
+.option-label.selected { border-color: var(--green); font-weight: bold; }
 
 /* ===== 集中モード ===== */
 .active-title { text-align: center; font-size: 3rem; text-shadow: 2px 2px 4px #000; margin: 8px 0; }
 .timer-big {
-  text-align: center; font-size: 6rem; color: var(--green);
-  font-family: 'Consolas', monospace; font-weight: bold;
+  text-align: center; font-size: 6rem; color: var(--green); font-weight: bold;
   text-shadow: 0 0 20px var(--green); margin: 10px 0;
 }
 .timer-stoic {
@@ -122,22 +96,21 @@ h1 { text-shadow: 2px 2px 4px #000; }
 .timer-done { text-align: center; font-size: 2rem; color: var(--yellow); white-space: pre-line; margin: 24px 0; }
 .alarm-banner {
   text-align: center; font-size: 3rem; font-weight: bold; color: white;
-  background: rgba(255,0,0,0.8); padding: 20px; border-radius: 10px;
+  background: rgba(255,0,0,0.8); padding: 20px;
   backdrop-filter: blur(10px); margin: 10px 0;
 }
 .two-btn { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
 
 /* 没入モードの小パネル */
 .compact-panel {
-  background: rgba(0, 0, 0, 0.75);
-  padding: 15px 25px; border-radius: 12px; display: inline-block;
-  backdrop-filter: blur(5px); border: 1px solid rgba(255, 255, 255, 0.2);
+  padding: 15px 25px; display: inline-block;
+  border: 1px solid rgba(255, 255, 255, 0.2);
   margin-top: 8px;
 }
 .compact-task { font-size: 1.2rem; color: #fff; font-weight: bold; margin-bottom: 5px; }
 .compact-timer {
   font-size: 2.5rem; color: var(--green);
-  font-family: 'Consolas', monospace; font-weight: bold; text-shadow: 0 0 10px var(--green);
+  font-weight: bold; text-shadow: 0 0 10px var(--green);
 }
 .compact-alarm { font-size: 1.2rem; font-weight: bold; color: var(--yellow); margin-top: 5px; }
 .compact-stoic { font-size: 1rem; color: rgba(255,255,255,0.7); }
@@ -149,7 +122,7 @@ h1 { text-shadow: 2px 2px 4px #000; }
 }
 .sos-alarm {
   font-size: 2.2rem; font-weight: bold; color: #fff; background: red;
-  padding: 16px; border-radius: 10px; text-align: center;
+  padding: 16px; text-align: center;
 }
 @keyframes sosFlash { 0%,100% { background: transparent; } 50% { background: rgba(255,0,0,0.5); } }
 .sos-flash { animation: sosFlash 1s infinite; }
@@ -159,15 +132,13 @@ h1 { text-shadow: 2px 2px 4px #000; }
 .edit-row input[type="text"] { flex: 1; }
 .hr { border-top: 1px solid rgba(255,255,255,0.15); margin: 12px 0; }
 
-/* ===== トースト ===== */
+/* ===== トースト（面の色・角・出方は下の body.liquid-glass .toast） ===== */
 .toast {
   position: fixed; bottom: 24px; right: 24px; z-index: 9999;
-  background: rgba(20,30,20,0.95); border: 1px solid var(--green);
-  color: #fff; border-radius: 10px; padding: 12px 18px;
+  border: 1px solid var(--green);
+  color: #fff; padding: 12px 18px;
   box-shadow: 0 6px 24px rgba(0,0,0,0.6);
-  animation: toastIn .25s ease;
 }
-@keyframes toastIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 
 /* iOSのバネ感（--spring）と滑らかさ（--ios-ease）のイージングは tokens.css */
 body.liquid-glass {
@@ -192,9 +163,6 @@ body.liquid-glass .info-box,
 body.liquid-glass .success-box,
 body.liquid-glass .warn-box {
   background: rgba(30, 36, 46, 0.5);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  border-color: rgba(255, 255, 255, 0.18);
   border-radius: 20px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45),
               inset 0 1px 0 rgba(255, 255, 255, 0.10);
@@ -410,8 +378,6 @@ body.liquid-glass summary:hover { color: #a5f0a9; }
 .brief-chip.orange { background: rgba(255, 159, 10, 0.25); color: #FFD9A8; }
 
 /* ✅ 完了チェックの行：大きなチェックボックス＋行全体が押せる＋完了は緑で明確に */
-.habit-done { text-decoration: line-through; color: #a8d5aa; }
-.habit-done::after { content: '　✅'; text-decoration: none; }
 .habit-rate { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
 .habit-rate-label { width: 34px; color: var(--old-sub); font-size: 0.78rem; flex-shrink: 0; }
 .habit-rate-track {
@@ -455,7 +421,6 @@ body.liquid-glass summary:hover { color: #a5f0a9; }
 .r-chevron { color: #8e8e93; font-size: 1.3rem; transition: transform 0.25s var(--ios-ease); }
 .ios-row-details[open] .r-chevron { transform: rotate(90deg); }
 .ios-row-body { padding: 6px 16px 16px; animation: lgFadeInUp 0.3s var(--ios-ease) both; }
-.ios-row-danger .r-label { color: var(--ng-text); }
 
 /* ===== ふりかえり：シースルーにしない（可読性優先・動きはそのまま） ===== */
 body.liquid-glass .review-solid {
@@ -773,7 +738,6 @@ body.liquid-glass .review-solid {
 }
 .seg-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; transform: none; box-shadow: none; }
 .seg-btn.on {
-  background: rgba(120, 128, 136, 0.6);
   color: #fff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
 }
@@ -981,6 +945,16 @@ body .sft .sort-chip.job-chip-on, body .sft .sort-chip.job-chip-on:hover { backg
 .pr-mode.trial { color: var(--c-orange); background: color-mix(in srgb, var(--c-orange) 14%, transparent); }
 .pr-mode.on { color: var(--c-green); background: color-mix(in srgb, var(--c-green) 14%, transparent); }
 .pv-warn { color: var(--warn-text); }
+/* 計測中の「計測 ○分／数えた ○分」と、数えていないときの理由（components/CountedLive.jsx） */
+.cl { margin-top: var(--sp-1); }
+.cl-line { margin: 0; font-size: var(--fs-subhead); line-height: var(--lh-subhead); color: var(--label-2); font-variant-numeric: tabular-nums; }
+.cl-note { font-size: var(--fs-footnote); }
+.cl-warn { margin: 2px 0 0; font-size: var(--fs-subhead); line-height: var(--lh-subhead); font-weight: 600; color: var(--warn-text); }
+.cl-hint { margin: 0; font-size: var(--fs-footnote); line-height: var(--lh-footnote); color: var(--label-2); }
+/* 止めたあとの「計測 ○分のうち、数えたのは ○分」（ふりかえり） */
+.cl-sum { margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-3); border-radius: 10px; background: var(--fill); }
+.cl-sum.warn { border: 1px solid var(--warn-text); }
+.cl-sum p { margin: 0; }
 .pv-meta { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-footnote); line-height: var(--lh-footnote); color: var(--label-2); font-variant-numeric: tabular-nums; margin: var(--sp-1) 0; }
 .pv-minutes { display: flex; flex-wrap: wrap; gap: 3px; margin-top: var(--sp-2); }
 .pv-min { width: 12px; height: 12px; border-radius: 3px; background: var(--fill); }
@@ -994,6 +968,10 @@ body .sft .sort-chip.job-chip-on, body .sft .sort-chip.job-chip-on:hover { backg
 .cal-steps { margin: var(--sp-2) 0; padding-left: var(--sp-5); font-size: var(--fs-footnote); line-height: var(--lh-footnote); color: var(--label-2); }
 .cal-steps li.now { color: var(--label); font-weight: 600; }
 .cal-steps li.done { text-decoration: line-through; }
+.cal-next { font-size: var(--fs-headline); line-height: var(--lh-headline); font-weight: 600; margin: var(--sp-1) 0; }
+.cal-next.soon { color: var(--warn-text); }
+.cal-outcome { font-weight: 700; }
+.cal-outcome.ok { color: var(--c-green); }
 /* 勉強ではない状態の判定（PresenceActivity.jsx）。X＝本番で「勉強ではない」とした分 */
 .pr-seg.notstudy, .pr-legend i.notstudy { background: repeating-linear-gradient(45deg, var(--c-red) 0 3px, rgba(255, 69, 58, 0.35) 3px 6px); }
 .pv-min.s-X { background: var(--c-red); }
@@ -1013,8 +991,6 @@ body .sft .sort-chip.job-chip-on, body .sft .sort-chip.job-chip-on:hover { backg
 .act-matrix td.bad { color: var(--c-red); font-weight: 700; }
 .act-matrix td.hit { color: var(--c-green); font-weight: 700; }
 .act-events { margin: var(--sp-2) 0; padding-left: var(--sp-5); font-size: var(--fs-footnote); line-height: var(--lh-footnote); font-variant-numeric: tabular-nums; }
-.small-link { color: #7ee787; font-weight: 700; font-size: 0.9rem; text-decoration: none; margin-right: 8px; }
-.small-link:hover { text-decoration: underline; }
 .lock-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
 
 /* ===== 狭い画面（スマホ縦）で入力行が崩れないように ===== */
@@ -1106,8 +1082,6 @@ body.liquid-glass .compact-panel {
 .tab-pane > .fit-page { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .fit-head { flex: 0 0 auto; }
 .fit-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding-bottom: 6px; }
-/* 本文の中のカードが高さいっぱいに伸びて、その中の一覧だけがスクロールする */
-.fit-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding-right: 2px; }
 
 /* ===== 低い画面（ノートPC・ウルトラワイド 200% 表示 ≒ 高さ 640〜720px）：詰める ===== */
 @media (max-height: 760px) {
@@ -1171,9 +1145,6 @@ details.ios-widget[open] > summary.w-label::after {
   background: rgba(76, 175, 80, 0.4); color: #fff;
 }
 .sub-page .ios-widget + .ios-widget { margin-top: 12px; }
-/* ウィジェットの装飾（ホバーで浮く・登場アニメ）は控えめに。押せないカードが押せそうに見えないように */
-.home .ios-widget:hover { transform: none; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); }
-.home .ios-widget { padding: 16px 18px; }
 .presence-page .ios-widget + .ios-widget { margin-top: 12px; }
 /* その他から開いた「習慣」などの画面では、カード見出しの「閉じる」開閉は不要（1 画面＝1 テーマ） */
 .sub-page details.ios-widget > summary.w-label { pointer-events: none; }
@@ -1182,13 +1153,7 @@ details.ios-widget[open] > summary.w-label::after {
 .ios-widget { background: rgba(24, 29, 38, 0.88); }   /* ぼかし無しでも文字が読めるよう少し不透明に */
 /* カードの登場アニメは最初の 1 回だけ（既存どおり）。ホバーでの拡大は無し */
 .ios-widget:hover { transform: none; }
-@media (max-height: 760px) {
-  .home .ios-widget { padding: 10px 14px; }
-}
 .money.fit-page .fit-body > .ios-widget:last-child { margin-bottom: 0; }
-@media (max-width: 480px) {
-  .home .ios-widget { padding: 12px 14px; }
-}
 @media (prefers-reduced-motion: reduce) {
   .ios-widget { animation: none !important; }
 }

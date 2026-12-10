@@ -129,7 +129,7 @@ def test_todo_mark_done_and_weekdays(db):
     db.commit()
     rows = db.query(models.TodoCompletion).all()
     assert [(r.date, r.level) for r in rows] == [("2026-11-08", "full")]
-    quota.delete_with_completions(db, it)
+    db.delete(it)   # 完了記録は外部キーの ON DELETE CASCADE で一緒に消える
     db.commit()
     assert db.query(models.TodoCompletion).count() == 0 and db.query(models.TodoItem).count() == 0
     assert quota.join_weekdays([4, 0, "2", 0]) == "0,2,4"

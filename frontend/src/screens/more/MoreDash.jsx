@@ -28,7 +28,7 @@ const GROUPS = {
 
 function Widget({ id, g, w = 1, h = 1, title, value, sub, tone = '', children, onOpen, label }) {
   return (
-    <button type="button" className={'odw' + (tone ? ' ' + tone : '') + (h > 1 ? ' tall' : '') + (w > 1 ? ' wide' : '')}
+    <button type="button" data-ux={`more.${id}`} className={'odw' + (tone ? ' ' + tone : '') + (h > 1 ? ' tall' : '') + (w > 1 ? ' wide' : '')}
             style={{ '--ic': GROUPS[g].color, '--w': w, '--h': h }} data-shape={GROUPS[g].shape}
             onClick={() => onOpen(id)} aria-label={label || `${title}：${typeof value === 'string' ? value : ''}${sub ? '・' + sub : ''}`}>
       <span className="odw-top">
@@ -56,12 +56,14 @@ export default function MoreDash({ gate, cam, settings, onOpen, onKbHelp }) {
   const [jobs, setJobs] = useState(null)
   const [sched, setSched] = useState(null)
   const [cal, setCal] = useState(null)
+  const [sheet, setSheet] = useState(null)   // シートの写し（読むだけ。Apps Script は呼ばない）
   // ルーレット項目はアプリ全体で 1 つの読み込み（lib/sharedPoll.js。ホームのリールと同じ）
   const asg = useAssignments()
   const reMeet = useMeetPattern()
   usePolling((alive) => {
     api.getJobs().then((j) => { if (alive()) setJobs(j) }).catch(() => {})
     api.getSchedule().then((s) => { if (alive()) setSched(s) }).catch(() => {})
+    api.getSheetView().then((v) => { if (alive()) setSheet(v) }).catch(() => {})
     // 今月と来月のカレンダー（就活アプリに日程が無いときの「次に人と会う予定」用）
     const first = parseYmd(today); first.setDate(1)
     const next = new Date(first); next.setMonth(next.getMonth() + 1)
@@ -96,13 +98,19 @@ export default function MoreDash({ gate, cam, settings, onOpen, onKbHelp }) {
   const goal = (settings?.goals ?? []).filter((g) => g.date >= today).sort((a, b) => a.date.localeCompare(b.date))[0]
   const daysTo = (d) => daysBetween(today, d)
   const refreshN = (settings?.refresh_list ?? []).length
+  // シートのやること：締め切りが近いもの（今日やる分）の残り（つながっていないときは状態）
+  const sheetOpen = (sheet?.today_tasks ?? []).filter((t) => !t.done).length
+  const sheetValue = !sheet ? '…' : sheet.state === 'off' ? 'オフ' : sheet.state === 'not_set' ? '未設定'
+    : sheet.state === 'old_gas' ? '古い版' : `${sheetOpen}件`
+  const sheetSub = !sheet ? null : ['off', 'not_set', 'old_gas'].includes(sheet.state) ? 'シート' : `締め切りが近いものの残り・ほか ${(sheet.tier2?.length ?? 0) + (sheet.tier3?.length ?? 0)}件`
 
   return (
     <div className="sft odash">
       <h1 className="sft-lt-title odash-title">その他</h1>
       <div className="odash-grid">
         <Sec g="study" cols={3}>
-          <Widget id="habits" g="study" w={3} title="習慣" onOpen={onOpen}
+          {/* 1720×640 でスクロールを出さないよう、習慣は2列ぶんにして、やること（シート）を横に置く（3段のまま） */}
+          <Widget id="habits" g="study" w={2} title="習慣" onOpen={onOpen}
                   label={`習慣：今日 ${hDone}/${hs.length} 完了${hStarted ? `・着手 ${hStarted}` : ''}`}>
             <span className="odw-big sft-num">{gate ? <>{hDone}<span>/{hs.length}</span></> : '…'}<small>{hStarted ? `今日の完了・着手 ${hStarted}` : '今日の完了'}</small></span>
             {hs.length > 0 && (
@@ -115,6 +123,8 @@ export default function MoreDash({ gate, cam, settings, onOpen, onKbHelp }) {
               </span>
             )}
           </Widget>
+          <Widget id="sheet" g="study" title="やること" value={sheetValue} sub={sheetSub}
+                  tone={(sheet?.need_answer ?? []).length + (sheet?.pending ?? []).length > 0 ? 'warn' : ''} onOpen={onOpen} />
           <Widget id="roulette" g="study" title="ルーレット項目" value={asg ? `${asgOpen.length}件` : '…'}
                   sub={soon ? `${soon.title.slice(0, 8)} あと${soon.days_left}日` : '期限の近いものなし'} onOpen={onOpen} />
           <Widget id="goals" g="study" title="目標" value={goal ? `あと${daysTo(goal.date)}日` : 'なし'}
@@ -124,6 +134,7 @@ export default function MoreDash({ gate, cam, settings, onOpen, onKbHelp }) {
           <Widget id="duration" g="study" title="1回の長さ"
                   value={`${settings?.study_dur_min ?? '—'}–${settings?.study_dur_max ?? '—'}分`} onOpen={onOpen} />
           <Widget id="refresh" g="study" title="気分転換" value={`${refreshN}件`} sub="休憩の候補" onOpen={onOpen} />
+          <Widget id="fatigue" g="study" title="疲れた" value="記録" sub="何分くらいで疲れるか" onOpen={onOpen} />
         </Sec>
 
         <Sec g="lock" cols={2}>
@@ -137,11 +148,11 @@ export default function MoreDash({ gate, cam, settings, onOpen, onKbHelp }) {
             )}
           </Widget>
           <Widget id="gameblock" g="lock" title="ゲーム" value={settings?.block_enabled ? 'オン' : 'オフ'}
-                  tone={settings?.block_enabled ? 'on' : ''} sub={`${(settings?.block_process_list ?? []).length}本を止める`} onOpen={onOpen} />
+                  tone={settings?.block_enabled ? 'on' : ''} sub={`登録 ${(settings?.block_process_list ?? []).length}本＋自動検知`} onOpen={onOpen} />
           <Widget id="gate" g="lock" title="サイト" value={gate ? `${gate.keywords?.length ?? 0}語` : '…'}
                   sub="制限のキーワード" onOpen={onOpen} />
           <Widget id="presence" g="lock" w={2} title="在席判定"
-                  value={cam ? (cam.enabled ? 'オン' : 'オフ') : '…'} tone={cam?.enabled ? 'on' : ''} sub="カメラで習慣を完了に" onOpen={onOpen} />
+                  value={cam ? (cam.enabled ? 'オン' : 'オフ') : '…'} tone={cam?.enabled ? 'on' : ''} sub="タイマーのうち席にいた時間だけ数える" onOpen={onOpen} />
         </Sec>
 
         <Sec g="plan" cols={1}>
@@ -164,6 +175,7 @@ export default function MoreDash({ gate, cam, settings, onOpen, onKbHelp }) {
           <Widget id="settings" g="app" title="設定" value={settings?.ui_theme === 'light' ? '白' : '黒'} sub="環境音・背景・見た目" onOpen={onOpen} />
           <Widget id="bgurl" g="app" title="背景画像" value={settings?.bg_url ? '設定済み' : '未設定'} onOpen={onOpen} />
           <Widget id="kb" g="app" title="キーボード" value="1〜5・Esc" onOpen={() => onKbHelp()} />
+          <Widget id="uxlog" g="app" title="操作の記録" value={settings?.uxlog_enabled === true ? 'オン' : 'オフ'} sub="使いにくい所を数字で" onOpen={onOpen} />
         </Sec>
       </div>
     </div>

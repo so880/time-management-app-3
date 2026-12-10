@@ -6,14 +6,13 @@ from datetime import datetime, time as dtime, timedelta
 
 import pytest
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app import clock, crud, main, models, policy, presence_api, sessions, todo_api, worker_secret
-from app.database import get_db
+from app import clock, crud, models, policy, presence_api, remote_access, sessions, todo_api
 from app.services import gate, habit_options, presence, quota
 
-WORKER_HEADERS = {worker_secret.HEADER: "test-worker-secret"}   # conftest が入れる合言葉
+from .conftest import WORKER_HEADERS
+
 
 
 def _today():
@@ -54,16 +53,6 @@ def _hitem(db, title):
 def _at(h, m=0, s=0, day=None):
     d = day or clock.today()
     return datetime.combine(d, dtime(h, m, s))
-
-
-@pytest.fixture()
-def at_time(monkeypatch):
-    """clock.now / clock.timestamp をその日時に固定する関数"""
-    def freeze(when: datetime) -> datetime:
-        monkeypatch.setattr(clock, "now", lambda: when)
-        monkeypatch.setattr(clock, "timestamp", lambda: when.timestamp())
-        return when
-    return freeze
 
 
 def _samples(start: datetime, minutes: int, ratio: float = 1.0, brightness: float = 120.0, moving: bool = True,
@@ -266,6 +255,25 @@ def test_still_photo_without_input_is_not_credited(db, at_time):
     assert got["credited"] == 5 * 60 and got["states"]["L"] == 5
 
 
+def test_settled_window_is_not_rejudged_when_memory_forgets_its_first_part(db, at_time):
+    """2026-11-25 の不具合：終わった5分の区切りの判定（写真の疑いなし）が、顔の位置の記録（メモリに15分）の前の方が
+    消えた後に、残った後ろの方だけで判定し直されて「写真の疑い」に変わり、自動のタイマーが「席を離れた」で止まった"""
+    _gate(db)
+    db.commit()
+    # 10:00〜10:05：操作は無いが、最初の2分は顔が動いている（区切り全体では写真の疑いではない）。後ろの3分は動かない
+    first = _samples(_at(10), 2, moving=True) + _samples(_at(10, 2), 3, moving=False)
+    for x in first:
+        x["idle_sec"] = 600 + (x["ts"] - _at(10).timestamp())
+    _feed(db, first + _samples(_at(10, 5), 5, moving=True, idle=0.0), at_time)   # その後もふつうに作業
+    first_min = int(_at(10).timestamp() // 60)
+    assert all(live for _m, _st, live in presence.minute_states(db, first_min, first_min + 4))
+    # 10:10〜10:25：受け取るたびに、10:00〜10:05 の判定が変わっていないことを確かめる（以前は 10:16 ごろから変わった）
+    for m in range(10, 25):
+        _feed(db, _samples(_at(10, m), 1, moving=True, idle=0.0), at_time)
+        states = presence.minute_states(db, first_min, first_min + 4)
+        assert all(live for _m, _st, live in states), f"10:{m:02d} の受け取りの後に写真の疑いに変わった"
+
+
 def test_still_face_with_keyboard_input_is_fine(db, at_time):
     _gate(db)
     db.commit()
@@ -359,13 +367,6 @@ def test_off_camera_floor_and_stronger_change_is_immediate(db):
 
 
 # ---------- ワーカーとの受け口：合言葉・遠くからは断る ----------
-@pytest.fixture()
-def client(db):
-    main.app.dependency_overrides[get_db] = lambda: db
-    yield TestClient(main.app, base_url="http://127.0.0.1")
-    main.app.dependency_overrides.clear()
-
-
 def test_ping_requires_worker_secret(db, client):
     _gate(db)
     db.commit()
@@ -383,7 +384,7 @@ def test_require_local_refuses_remote_even_without_middleware():
     class Req:
         headers = {"host": "127.0.0.1:8000", "tailscale-user-login": "me@example.com"}
     with pytest.raises(HTTPException) as e:
-        presence_api._require_local(Req())
+        remote_access.require_local(Req())
     assert e.value.status_code == 403
 
 
@@ -554,8 +555,8 @@ def test_monitor_state_respects_hours_class_and_enabled(db):
     _gate(db)
     db.commit()
     today = clock.today()
-    from app import life_api
-    wd = life_api.day_info(db, today.isoformat())["effective_weekday"]  # 祝日・振替でも授業が出るように
+    from app import life_days
+    wd = life_days.day_info(db, today.isoformat())["effective_weekday"]  # 祝日・振替でも授業が出るように
     db.add(models.ScheduleBlock(weekday=wd, start="13:00", end="14:30", title="OS", category="大学", enabled=True))
     db.commit()
     mk = lambda h, m: datetime(today.year, today.month, today.day, h, m)  # noqa: E731

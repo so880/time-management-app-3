@@ -30,7 +30,7 @@ export function buildColumns({ items, day, presence, dayStartMs, m }) {
   for (const it of items) {
     if (isRecord(it) || it.category === '睡眠' || it.cancelled || !it.start || it.end === '終日') continue
     for (const [s, e] of toSpans(hmToMin(it.start), hmToMin(it.end))) {
-      plan.push({ s, e, color: colorOf(it), label: it.title, time: it.start, notion: it.kind === 'notion' })
+      plan.push({ s, e, color: colorOf(it), label: it.title, time: it.start, sheet: it.kind === 'sheet' })
     }
   }
   // 2) 記録した時間（手入力の実績＋勉強の記録）
@@ -124,11 +124,11 @@ export default function RecordDay({ ctx, wide }) {
               <div key={c.key} className={'rcd-col ' + c.key} aria-label={c.name}>
                 {hours.map((h) => <span key={h} className="rcd-line" style={{ top: y(h * 60) }} aria-hidden="true" />)}
                 {c.bars.map((b) => (
-                  <div key={`${b.s}:${b.e}:${b.label ?? ''}`} className={'rcd-bar' + (b.faint ? ' faint' : '') + (b.notion ? ' is-notion' : '')} title={`${b.label || c.name} ${fmtHM(Math.round(b.s))}–${fmtHM(Math.round(b.e))}（${fmtMinJa(Math.round(b.e - b.s))}）`}
+                  <div key={`${b.s}:${b.e}:${b.label ?? ''}`} className={'rcd-bar' + (b.faint ? ' faint' : '') + (b.sheet ? ' is-sheet' : '')} title={`${b.label || c.name} ${fmtHM(Math.round(b.s))}–${fmtHM(Math.round(b.e))}（${fmtMinJa(Math.round(b.e - b.s))}）`}
                        style={{ top: y(b.s), height: Math.max(2, y(b.e) - y(b.s)), '--c': b.color }} />
                 ))}
                 {labels.map((l) => (
-                  <span key={`${l.b.s}:${l.b.label ?? ''}`} className={'rcd-lbl' + (l.b.faint ? ' faint' : '') + (l.b.notion ? ' is-notion' : '')} style={{ top: l.top }}>
+                  <span key={`${l.b.s}:${l.b.label ?? ''}`} className={'rcd-lbl' + (l.b.faint ? ' faint' : '') + (l.b.sheet ? ' is-sheet' : '')} style={{ top: l.top }}>
                     <em className="sft-num">{l.b.time}</em>{l.b.label}<i className="sft-num">{fmtMinJa(Math.round(l.b.used ?? (l.b.e - l.b.s)))}</i>
                   </span>
                 ))}

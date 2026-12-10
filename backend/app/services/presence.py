@@ -70,8 +70,9 @@ def reset_memory() -> None:
 
 
 # ---------- 設定（甘くする変更は翌日から） ----------
-def _pending(raw, default, day: str) -> tuple:
-    """{"value", "since", "prev"} か、そのままの値 → (今日の有効値, 翌日からの値 or None, since)"""
+def effective_value(raw, default, day: str) -> tuple:
+    """{"value", "since", "prev"} か、そのままの値 → (今日の有効値, 翌日からの値 or None, since)。
+    since の前の日は prev（甘くする変更は翌日から）。services/activity の設定も同じ形でここを読む"""
     if isinstance(raw, dict) and "value" in raw:
         since = str(raw.get("since") or "")
         if since and day < since:
@@ -82,12 +83,12 @@ def _pending(raw, default, day: str) -> tuple:
 
 def enabled_on(settings: dict, day: str | None = None) -> bool:
     """その日に在席判定（＝在席の確かめ）が有効か"""
-    eff, _p, _s = _pending(settings.get(KEY_ENABLED), False, day or clock.today_str())
+    eff, _p, _s = effective_value(settings.get(KEY_ENABLED), False, day or clock.today_str())
     return bool(eff)
 
 
 def enabled_info(settings: dict, day: str | None = None) -> dict:
-    eff, pend, since = _pending(settings.get(KEY_ENABLED), False, day or clock.today_str())
+    eff, pend, since = effective_value(settings.get(KEY_ENABLED), False, day or clock.today_str())
     return {"enabled": bool(eff), "enabled_pending": (None if pend is None else bool(pend)), "enabled_since": since}
 
 
@@ -188,7 +189,7 @@ def thresholds(settings: dict, day: str | None = None) -> dict:
     out = {"since": ""}
     for key, default, rng in (("score", policy.PRESENCE_SCORE_THRESHOLD, policy.PRESENCE_SCORE_RANGE),
                               ("dark", policy.PRESENCE_DARK_BRIGHTNESS, policy.PRESENCE_DARK_RANGE)):
-        eff, pend, since = _pending(raw.get(key), default, day)
+        eff, pend, since = effective_value(raw.get(key), default, day)
         try:
             out[key] = _clamp(float(eff), *rng)
         except (TypeError, ValueError):
@@ -241,7 +242,7 @@ def note_monitor(state: dict) -> None:
         _monitor.update({"at": clock.timestamp(), "state": dict(state)})
 
 
-NO_CAMERA_REASONS = ("camera_off", "exempt", "class")   # カメラを開いてはいけない理由（presence_api と同じ）
+NO_CAMERA_REASONS = ("camera_off", "exempt", "class")   # カメラを開いてはいけない理由（presence_api も読む。映り方の確認・調整も断る）
 
 
 def camera_allowed(now_ts: float | None = None) -> bool:
@@ -353,6 +354,11 @@ def evaluate_liveness(db: Session, now_ts: float | None = None, include_partial:
         key = _minute_key(w0)
         if (complete and key in done) or (not complete and not include_partial):
             continue
+        # 区切りの始めが KEEP_SEC より前：顔の位置・操作の記録の前の方がメモリから消えている。残った後ろの方だけで
+        # 判定し直すと、終わったときの判定（区切り全体の材料）と違う結果になる（2026-11-25、席にいたのに写真の疑いに
+        # 変わり、自動のタイマーが「席を離れた」で止まった）。終わった区切りの判定はそのまま残す
+        if w0 < now_ts - KEEP_SEC:
+            continue
         w1 = w0 + policy.LIVENESS_WINDOW_MIN * 60
         centers = [(x, y) for t, x, y in faces if w0 <= t < w1]
         win_idle = [(t, i) for t, i in idles if w0 <= t < w1]
@@ -408,10 +414,12 @@ def _buckets(intervals: list[tuple[float, float]]) -> list[tuple[str, str, float
     return [(d, m, acc[(d, m)]) for d, m in order]
 
 
-def credited_seconds(db: Session, intervals: list[tuple[float, float]],
-                     settings: dict | None = None) -> dict[str, dict]:
-    """タイマーの区間の集まりのうち、数える秒数を日ごとに {日付: {"measured": 秒, "credited": 秒, "states": {...}}}。
-    在席判定がオフの日・試運転の日はタイマーの秒をそのまま数える。数える前に、いま途中の5分の区切りの写真の疑いも判定する"""
+def minute_detail(db: Session, intervals: list[tuple[float, float]],
+                  settings: dict | None = None) -> list[tuple[str, str, float, str, bool]]:
+    """タイマーの区間の集まりを1分ずつに分けた [(日付, "HH:MM", その分と重なる秒, 状態, 数えるか)]（古い順）。
+    状態は P/A/D/N/X と L（写真の疑いの P）。数えるかは credited_seconds と同じ決まり（在席判定がオフの日・試運転の日は
+    X 以外を数える）。数える前に、いま途中の5分の区切りの写真の疑いも判定する。
+    数える分（credited_seconds）と、数えなかった分の理由の内訳（services/counting）はどちらもこれを使う"""
     settings = crud.get_all_settings(db) if settings is None else settings
     evaluate_liveness(db, include_partial=True)
     buckets = _buckets(intervals)
@@ -424,16 +432,29 @@ def credited_seconds(db: Session, intervals: list[tuple[float, float]],
         states.append(r.state if r is not None else "N")
         live.append(True if r is None else bool(r.liveness_ok))
     flags = policy.presence_credited_flags(states, live)
-    out: dict[str, dict] = {}
+    gated_by_day: dict[str, bool] = {}
+    out = []
     for (d, m, ov), st, ok, lv in zip(buckets, states, flags, live):
+        if d not in gated_by_day:
+            gated_by_day[d] = gating_on(settings, d)
+        # X（勉強ではない：本番の判定）の分は、在席判定がオフ・試運転の日でも数えない
+        counted = st != "X" and (ok or not gated_by_day[d])
+        out.append((d, m, ov, "L" if (st == "P" and not lv) else st, counted))
+    return out
+
+
+def credited_seconds(db: Session, intervals: list[tuple[float, float]],
+                     settings: dict | None = None) -> dict[str, dict]:
+    """タイマーの区間の集まりのうち、数える秒数を日ごとに {日付: {"measured": 秒, "credited": 秒, "states": {...}}}。
+    在席判定がオフの日・試運転の日はタイマーの秒をそのまま数える。数える前に、いま途中の5分の区切りの写真の疑いも判定する"""
+    out: dict[str, dict] = {}
+    for d, _m, ov, key, counted in minute_detail(db, intervals, settings):
         e = out.setdefault(d, {"measured": 0.0, "credited": 0.0,
                                "states": {"P": 0, "A": 0, "D": 0, "N": 0, "L": 0, "X": 0}})
         e["measured"] += ov
-        gated = gating_on(settings, d)
-        # X（勉強ではない：本番の判定）の分は、在席判定がオフ・試運転の日でも数えない
-        if st != "X" and (ok or not gated):
+        if counted:
             e["credited"] += ov
-        e["states"]["L" if (st == "P" and not lv) else st] += 1
+        e["states"][key] += 1
     return out
 
 
@@ -475,7 +496,7 @@ def face_recent(now_ts: float | None = None, within_sec: float = WORKER_STALE_SE
     return bool(last["ts"]) and now_ts - last["ts"] <= within_sec and last["state"] == "face"
 
 
-def _sec_to_min(sec: float) -> int:
+def sec_to_min(sec: float) -> int:
     return int(round(sec, 3) // 60)
 
 
@@ -483,7 +504,7 @@ def credited_parts(db: Session, parts: list[tuple[str, int, str]], intervals: li
                    settings: dict | None = None) -> list[int]:
     """record_session 用：日ごとに分けた記録 [(日時, 分, 日付)] のそれぞれに数える分（各記録の分を超えない）"""
     by_day = credited_seconds(db, intervals, settings)
-    return [min(int(mins), _sec_to_min(by_day.get(day, {}).get("credited", 0.0))) for _w, mins, day in parts]
+    return [min(int(mins), sec_to_min(by_day.get(day, {}).get("credited", 0.0))) for _w, mins, day in parts]
 
 
 def credited_minutes_for(db: Session, start_ts: float, end_ts: float, measured_minutes: int,
@@ -491,7 +512,7 @@ def credited_minutes_for(db: Session, start_ts: float, end_ts: float, measured_m
     """計測中の分（まだ記録になっていない）のうち、その日に数える分（measured_minutes を超えない）"""
     day = day or clock.today_str()
     sec = credited_seconds(db, [(start_ts, end_ts)]).get(day, {}).get("credited", 0.0)
-    return min(int(measured_minutes), _sec_to_min(sec))
+    return min(int(measured_minutes), sec_to_min(sec))
 
 
 # ---------- いまの様子（アプリ・小窓の注意書き） ----------

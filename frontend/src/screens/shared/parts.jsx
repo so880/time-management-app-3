@@ -84,7 +84,7 @@ export function Segmented({ items, value, onChange, label, className = '' }) {
     <div ref={root} className={'sft-seg' + (ready ? ' ready' : '') + (className ? ' ' + className : '')} role="tablist" aria-label={label}>
       <span ref={thumb} className="sft-seg-thumb" aria-hidden="true" />
       {items.map((it, i) => (
-        <button key={it.id} ref={(el) => { refs.current[i] = el }} type="button" role="tab"
+        <button key={it.id} ref={(el) => { refs.current[i] = el }} type="button" role="tab" data-ux={`seg.${it.id}`}
                 aria-selected={i === idx} className={'sft-seg-btn' + (i === idx ? ' on' : '')}
                 onClick={() => onChange(it.id)}>
           {it.icon}<span>{it.label}</span>
@@ -215,7 +215,7 @@ export function SubHeader({ title, backLabel, onBack }) {
   return (
     <>
       <div className="sft-subbar">
-        <button type="button" className="sft-back" onClick={onBack} aria-label="戻る">
+        <button type="button" className="sft-back" data-ux="sub.back" onClick={onBack} aria-label="戻る">
           <IconChevronLeft />{backLabel || '戻る'}
         </button>
       </div>

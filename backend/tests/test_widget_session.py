@@ -230,3 +230,52 @@ def test_presence_mode_text():
     assert session.presence_mode_text("trial", "") == "在席は試運転中"
     assert session.presence_mode_text("on") == "本番・席にいた分を数えます"
     assert session.presence_mode_text("off") == "" and session.presence_mode_text(None) == ""
+
+
+# ---- 2026-12-01：数える分（席にいた時間）を小窓に出す ----
+def test_record_message_shows_counted_minutes_and_full_breakdown():
+    item = {"task": "就活", "minutes": 205, "at": 1.0}
+    reply = {"recorded_minutes": 205, "credited_minutes": 6,
+             "counted": {"measured_min": 205, "credited_min": 6, "uncounted_min": 199,
+                         "uncounted": [{"code": "camera_off", "label": "カメラ停止", "minutes": 129},
+                                       {"code": "away", "label": "席にいない", "minutes": 70}],
+                         "text": "計測 205分のうち、数えたのは 6分。数えなかった内訳：カメラ停止 129分・席にいない 70分"}}
+    assert session.record_message(item, reply) == "「就活」205分を記録・数えたのは 6分"
+    short, full = session.counted_note(reply)
+    assert short == "数えたのは 6分" and "カメラ停止 129分・席にいない 70分" in full
+    # 全部数えた・古い本体（欄なし）は今までどおり
+    done = {"recorded_minutes": 25, "counted": {"credited_min": 25, "uncounted_min": 0, "text": "計測 25分をすべて数えました"}}
+    assert session.counted_note(done) == ("", "")
+    assert session.record_message({"task": "ES", "minutes": 25}, done) == "「ES」25分を記録しました"
+
+
+def test_live_counted_uses_backend_credit_on_gated_day_and_measured_otherwise():
+    gated = {"gating": True, "credited_min": 18, "measured_min": 24}
+    assert session.live_counted(gated, 25 * 60 + 30) == (25, 18)
+    assert session.live_counted_text(gated, 25 * 60) == "計測 25分／数えた 18分"
+    assert session.live_counted_text(gated, 25 * 60, short=True) == "数えた 18分"
+    assert session.live_counted({"gating": False, "credited_min": 0}, 25 * 60) == (25, 25)   # 試運転・オフの日
+    assert session.live_counted({"gating": True, "credited_min": 40}, 25 * 60) == (25, 25)   # 計測の分を超えない
+    assert session.live_counted(gated, 600, auto=True) is None   # 自動の計測は答えるまで数えない
+    assert session.live_counted(None, 600) is None and session.live_counted_text(None, 600) == ""
+
+
+# ---- 2026-12-01 第2弾：席を離れて止めた・1分未満の記録 ----
+def test_forced_message_shows_cut_time_and_counted():
+    at = __import__("datetime").datetime(2026, 12, 1, 10, 5).timestamp()
+    item = {"task": "数学", "minutes": 5, "at": at}
+    reply = {"recorded_minutes": 5, "counted": {"credited_min": 5, "uncounted_min": 0, "text": ""}}
+    assert session.forced_message("席を離れた", item, reply) == "席を離れたので 10:05 で止めました。「数学」5分を記録しました"
+
+
+def test_record_message_for_short_and_unverified():
+    item = {"task": "数学", "minutes": 1, "at": 1.0}
+    assert session.record_message(item, {"recorded_minutes": 0, "reason": "short"}) == "1分未満の計測なので記録しませんでした"
+    msg = session.record_message(item, {"recorded_minutes": 0, "reason": "unverified"})
+    assert msg.startswith("記録できませんでした") and "つながり" in msg
+
+
+def test_inbox_passes_resume_for_away_stop():
+    box = session.CommandInbox()
+    act = box.decide({"id": 5, "stop": True, "record_reason": "席を離れた", "cut_at": 100.0, "resume": True}, True, False)
+    assert act == ("forced_stop", {"reason": "席を離れた", "cut_at": 100.0, "resume": True})

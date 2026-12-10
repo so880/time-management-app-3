@@ -1,16 +1,28 @@
-// 週次レポート（L5）：日別のカテゴリ積み上げグラフ・勉強合計・課題の消化状況など（今日タブの「…」から）
+// 週次レポート：日別のカテゴリ積み上げグラフ・勉強合計・課題の消化状況など（今日タブの「…」から）
 import { useEffect, useState } from 'react'
 import * as api from '../../api.js'
 import { categoryColor } from '../../lib/categories.js'
 import { addDays, DAY_NAMES, fmtMD, fmtMinJa, weekdayIdx, ymd } from '../../lib/format.js'
 
+// 横棒の1行（名前・棒・値）。pct は棒の長さ（%）
+function HBar({ label, pct, color, children }) {
+  return (
+    <div className="hbar-row">
+      <span className="hbar-label">{label}</span>
+      <div className="hbar-track">
+        <div className="hbar-fill" style={{ width: `${pct}%`, background: color }} />
+      </div>
+      <span className="hbar-val">{children}</span>
+    </div>
+  )
+}
 
 function WeekReport({ onBack }) {
   const [weekOffset, setWeekOffset] = useState(0) // 0=今週, -1=先週
   const [data, setData] = useState(null)
   const [prev, setPrev] = useState(null)
   const [avg, setAvg] = useState(null)   // 📊 平均勉強時間（曜日別・平日/休日・月別）
-  const [cam, setCam] = useState(null)   // 📷 在席率（F22。オフまたは記録なしなら出さない）
+  const [cam, setCam] = useState(null)   // 📷 在席率（オフまたは記録なしなら出さない）
 
   // 週を素早く切り替えたとき、前の週の返事があとから届いても使わない（effect の片付けで止める）
   useEffect(() => {
@@ -62,8 +74,11 @@ function WeekReport({ onBack }) {
 
       {/* 勉強合計と前週比 */}
       <div className="ios-widget u-mb12">
-        <div className="w-label">今週の勉強合計</div>
+        <div className="w-label">今週の勉強合計（席にいた時間）</div>
         <div className="w-big">{fmtMinJa(data.study_total)}</div>
+        {data.study_measured_total != null && data.study_measured_total !== data.study_total && (
+          <div className="w-sub">計測 {fmtMinJa(data.study_measured_total)}</div>
+        )}
         {prev && (
           <div className="w-sub">
             前週 {fmtMinJa(prev.study_total)}（{diff >= 0 ? `+${fmtMinJa(diff)}` : `−${fmtMinJa(-diff)}`}）
@@ -111,15 +126,10 @@ function WeekReport({ onBack }) {
           </div>
         )}
         {(data.money_by_category ?? []).map((m) => (
-          <div className="hbar-row" key={m.category}>
-            <span className="hbar-label">{m.category}</span>
-            <div className="hbar-track">
-              <div className="hbar-fill"
-                   style={{ width: `${(m.amount / (data.money_by_category[0]?.amount ?? 1)) * 100}%`,
-                            background: 'var(--c-yellow)' }} />
-            </div>
-            <span className="hbar-val">¥{Math.round(m.amount).toLocaleString()}</span>
-          </div>
+          <HBar key={m.category} label={m.category} color="var(--c-yellow)"
+                pct={(m.amount / (data.money_by_category[0]?.amount ?? 1)) * 100}>
+            ¥{Math.round(m.amount).toLocaleString()}
+          </HBar>
         ))}
       </div>
 
@@ -141,15 +151,10 @@ function WeekReport({ onBack }) {
         <div className="w-label">今週よく使ったアプリ</div>
         {(data.pc_apps ?? []).length === 0 && <div className="caption">記録なし</div>}
         {(data.pc_apps ?? []).map((a) => (
-          <div className="hbar-row" key={a.app}>
-            <span className="hbar-label">{a.app}</span>
-            <div className="hbar-track">
-              <div className="hbar-fill"
-                   style={{ width: `${(a.minutes / (data.pc_apps[0]?.minutes ?? 1)) * 100}%`,
-                            background: 'var(--c-teal)' }} />
-            </div>
-            <span className="hbar-val">{fmtMinJa(a.minutes)}</span>
-          </div>
+          <HBar key={a.app} label={a.app} color="var(--c-teal)"
+                pct={(a.minutes / (data.pc_apps[0]?.minutes ?? 1)) * 100}>
+            {fmtMinJa(a.minutes)}
+          </HBar>
         ))}
       </div>
 
@@ -158,33 +163,23 @@ function WeekReport({ onBack }) {
         const wdMax = Math.max(...avg.weekday.map((w) => w.avg), 1)
         return (
           <div className="ios-widget u-mt12">
-            <div className="w-label">1日あたりの平均勉強時間（直近{avg.days}日・勉強しなかった日も0分として計算）</div>
+            <div className="w-label">1日あたりの平均勉強時間（席にいた時間。直近{avg.days}日・勉強しなかった日も0分として計算）</div>
             {avg.weekday.map((w) => (
-              <div className="hbar-row" key={w.weekday}>
-                <span className="hbar-label">{w.label}曜</span>
-                <div className="hbar-track">
-                  <div className="hbar-fill"
-                       style={{ width: `${Math.max(2, (w.avg / wdMax) * 100)}%`,
-                                background: w.weekday >= 5 ? 'var(--rate-mid)' : 'var(--rate-ok)' }} />
-                </div>
-                <span className="hbar-val">{fmtMinJa(w.avg)}</span>
-              </div>
+              <HBar key={w.weekday} label={<>{w.label}曜</>} pct={Math.max(2, (w.avg / wdMax) * 100)}
+                    color={w.weekday >= 5 ? 'var(--rate-mid)' : 'var(--rate-ok)'}>
+                {fmtMinJa(w.avg)}
+              </HBar>
             ))}
             <div className="edit-row u-mt8">
-              <span className="caption">平日平均：<strong style={{ color: 'var(--strong-text)' }}>{fmtMinJa(avg.workday_avg)}</strong></span>
-              <span className="caption">休日平均（土日祝）：<strong style={{ color: 'var(--strong-text)' }}>{fmtMinJa(avg.holiday_avg)}</strong></span>
+              <span className="caption">平日平均：<strong style={{ color: 'var(--strong-text)' }}>{fmtMinJa(avg.workday_avg)}</strong>{avg.workday_measured_avg != null && avg.workday_measured_avg !== avg.workday_avg ? `（計測 ${fmtMinJa(avg.workday_measured_avg)}）` : ''}</span>
+              <span className="caption">休日平均（土日祝）：<strong style={{ color: 'var(--strong-text)' }}>{fmtMinJa(avg.holiday_avg)}</strong>{avg.holiday_measured_avg != null && avg.holiday_measured_avg !== avg.holiday_avg ? `（計測 ${fmtMinJa(avg.holiday_measured_avg)}）` : ''}</span>
             </div>
             <div className="caption u-mt10">月別の1日平均</div>
             {avg.months.map((m) => (
-              <div className="hbar-row" key={m.ym}>
-                <span className="hbar-label">{m.label}</span>
-                <div className="hbar-track">
-                  <div className="hbar-fill"
-                       style={{ width: `${Math.max(2, (m.avg / Math.max(...avg.months.map((x) => x.avg), 1)) * 100)}%`,
-                                background: 'var(--c-indigo)' }} />
-                </div>
-                <span className="hbar-val">{fmtMinJa(m.avg)}<span className="caption">（計{fmtMinJa(m.total)}）</span></span>
-              </div>
+              <HBar key={m.ym} label={m.label} color="var(--c-indigo)"
+                    pct={Math.max(2, (m.avg / Math.max(...avg.months.map((x) => x.avg), 1)) * 100)}>
+                {fmtMinJa(m.avg)}<span className="caption">（計{fmtMinJa(m.total)}{m.measured_total != null && m.measured_total !== m.total ? `・計測 ${fmtMinJa(m.measured_total)}` : ''}）</span>
+              </HBar>
             ))}
           </div>
         )
@@ -195,13 +190,10 @@ function WeekReport({ onBack }) {
         <div className="ios-widget u-mt12">
           <div className="w-label">在席率（監視時間のうち顔が映っていた割合。基準 {cam.rate_min}%）</div>
           {cam.days.map((x) => (
-            <div className="hbar-row" key={x.date}>
-              <span className="hbar-label">{x.label}</span>
-              <div className="hbar-track">
-                <div className="hbar-fill" style={{ width: `${x.rate ?? 0}%`, background: x.rate == null ? 'transparent' : x.rate >= cam.rate_min ? 'var(--rate-ok)' : 'var(--rate-mid)' }} />
-              </div>
-              <span className="hbar-val">{x.rate == null ? '—' : `${x.rate}%`}<span className="caption">（在席 {x.present_min}分／監視 {x.monitored_min}分）</span></span>
-            </div>
+            <HBar key={x.date} label={x.label} pct={x.rate ?? 0}
+                  color={x.rate == null ? 'transparent' : x.rate >= cam.rate_min ? 'var(--rate-ok)' : 'var(--rate-mid)'}>
+              {x.rate == null ? '—' : `${x.rate}%`}<span className="caption">（在席 {x.present_min}分／監視 {x.monitored_min}分）</span>
+            </HBar>
           ))}
           <div className="caption">不在＝サボりとは限りません（画角外の作業・外出など）。</div>
         </div>

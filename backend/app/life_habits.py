@@ -1,9 +1,8 @@
 """習慣（todo_items kind=habit ＋ todo_completions）の一覧・登録・削除・履歴の API（/api/habits）。
 
-画面の習慣タブが名前（title）で呼ぶ入口。中身は todo_api の番号（id）で扱う処理に任せる
+画面の習慣タブが名前（title）で呼ぶ入口。中身は services/quota の番号（id）で扱う処理に任せる
 （登録＝quota.upsert_habit、削除＝quota.delete_item_by_id。判定を二重に持たない）。
-やることの判定そのもの（今日の習慣・完了状態）は todo_api にある。todo_api は life_api を
-関数の中で読み込むため、ここでも todo_api は関数の中で読み込む（import の循環を避ける）。
+やることの判定そのもの（今日の習慣・完了状態）は services/quota にある。
 """
 from datetime import timedelta
 

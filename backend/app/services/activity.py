@@ -129,20 +129,10 @@ def watch_minutes(first_min: int, last_min: int) -> list[tuple[int, int, int, in
     return [(m, *by[m]) for m in sorted(by)]
 
 
-# ---------- 設定（弱める変更は翌日から） ----------
-def _effective(raw, default, day: str) -> tuple:
-    """{"value", "since", "prev"} か、そのままの値 → (今日の有効値, 翌日からの値 or None, since)"""
-    if isinstance(raw, dict) and "value" in raw:
-        since = str(raw.get("since") or "")
-        if since and day < since:
-            return raw.get("prev", default), raw.get("value"), since
-        return raw.get("value", default), None, ""
-    return (default if raw is None else raw), None, ""
-
-
+# ---------- 設定（弱める変更は翌日から。読み方は presence.effective_value と同じ） ----------
 def stage_info(settings: dict, day: str | None = None) -> dict:
     """今日の段階 {"stage", "stage_label", "pending", "since"}（pending＝翌日からの段階。無ければ None）"""
-    eff, pend, since = _effective(settings.get(KEY_STAGE), "eval", day or clock.today_str())
+    eff, pend, since = presence.effective_value(settings.get(KEY_STAGE), "eval", day or clock.today_str())
     stage = eff if eff in policy.ACTIVITY_STAGES else "eval"
     pending = pend if pend in policy.ACTIVITY_STAGES else None
     return {"stage": stage, "stage_label": STAGE_NAMES[stage], "pending": pending, "since": since}
@@ -181,7 +171,7 @@ def _clean_baseline(raw) -> dict | None:
 
 def thresholds(settings: dict, day: str | None = None) -> dict:
     """今日のしきい値 {"phone_score", …, "baseline": 基準 or None, "pending": 翌日からの値 or None, "since"}"""
-    eff, pend, since = _effective(settings.get(KEY_THRESHOLDS), {}, day or clock.today_str())
+    eff, pend, since = presence.effective_value(settings.get(KEY_THRESHOLDS), {}, day or clock.today_str())
     eff = eff if isinstance(eff, dict) else {}
     out = {**_clean_thresholds(eff), "baseline": _clean_baseline(eff.get("baseline"))}
     out["pending"] = None

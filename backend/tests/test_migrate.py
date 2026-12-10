@@ -214,8 +214,8 @@ def test_upgrade_v5_adds_activity_samples_only(tmp_path, monkeypatch):
     con.commit()
     con.close()
     engine = create_engine("sqlite:///" + path.as_posix())
-    assert migrate.upgrade(engine) == 5
-    assert list((tmp_path / "backups").glob("before_schema_v5_*.db"))
+    assert migrate.upgrade(engine) == migrate.SCHEMA_VERSION   # 版5（と、その後の版）まで上がる
+    assert list((tmp_path / "backups").glob(f"before_schema_v{migrate.SCHEMA_VERSION}_*.db"))
     con = sqlite3.connect(path)
     cols = [r[1] for r in con.execute("PRAGMA table_info(activity_samples)").fetchall()]
     assert cols == ["id", "date", "ts", "stage", "label", "cand", "verdict", "answer", "face_score", "face_w",
@@ -226,6 +226,7 @@ def test_upgrade_v5_adds_activity_samples_only(tmp_path, monkeypatch):
     assert "ix_activity_samples_date_ts" in idx
     assert con.execute("SELECT * FROM presence_minutes").fetchall() == [("2026-11-10", "10:00", "P", 30, 30, 0, 100.0, 1)]
     tables = sorted(r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall())
-    assert tables == ["activity_samples", "presence_minutes", "settings"]   # 表は1つだけ増える
+    # 版5で増えるのは activity_samples だけ（sheet_task_time は版6、fatigue_marks は版7）
+    assert tables == ["activity_samples", "fatigue_marks", "presence_minutes", "settings", "sheet_task_time"]
     con.close()
-    assert migrate.upgrade(engine) == 5   # 2回目は何もしない
+    assert migrate.upgrade(engine) == migrate.SCHEMA_VERSION   # 2回目は何もしない

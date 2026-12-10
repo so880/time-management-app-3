@@ -1,7 +1,7 @@
 // 💰 利用明細 CSV の取り込み。MoneyIos.jsx から分けた
 import { useState } from 'react'
 import * as api from '../../api.js'
-import { errorText } from '../../lib/useAsyncAction.js'
+import { runAction } from '../../lib/useAsyncAction.js'
 import { yen } from './logic.js'
 import { autoDetectColumns, buildImportItems, decodeCSVBuffer, parseCSV } from './csv.js'
 import { ToolPanel } from './parts.jsx'
@@ -44,11 +44,12 @@ function CsvImport({ entries, cats, shopMap, onImported, showToast }) {
     const items = chosen.filter((it) => it.amount > 0)
       .map((it) => ({ date: it.date, amount: it.amount, category: it.category, detail: it.desc }))
     const skipped = chosen.length - items.length
-    let res
-    try { res = await api.bulkAddMoneyEntries(items) } catch (e) { showToast(errorText(e)); return }
-    setState(null)
-    onImported()
-    showToast(`${res.added}件を登録しました ✅（カテゴリの対応は次回に引き継がれます）`
+    await runAction(showToast, async () => {
+      const res = await api.bulkAddMoneyEntries(items)
+      setState(null)
+      onImported()
+      return res
+    }, (res) => `${res.added}件を登録しました ✅（カテゴリの対応は次回に引き継がれます）`
       + (skipped > 0 ? `・返金・マイナスの ${skipped}件は登録していません` : ''))
   }
 

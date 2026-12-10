@@ -25,10 +25,10 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import (activity_api, autotimer_api, config, crud, exemption_api, focus_api, gate_api, gcal_sync, jobs_api,
-               life_api, life_assignments, local_backup, loops, mail_import, migrate, models, money_api, notion_sync,
-               notion_writeback, policy, policy_api, presence_api, remote_access, remote_api, settings_api, tab_api, todo_api,
-               widget_api, worker_secret)
+from . import (activity_api, applog, autotimer_api, config, crud, exemption_api, fatigue_api, focus_api, gas_admin_api,
+               gate_api, gcal_sync, jobs_api, life_api, life_assignments, local_backup, loops, mail_import, migrate, models,
+               money_api, notion_sync, policy, policy_api, presence_api, remote_access, remote_api, settings_api, sheet_api,
+               sheet_sync, tab_api, todo_api, uxlog_api, widget_api, worker_secret)
 from .database import SessionLocal, engine
 from .services import gate
 
@@ -63,6 +63,7 @@ def _startup_data() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """起動時の初期化（FastAPI公式の lifespan 方式）"""
+    applog.install()   # logs/backend.log の行に時刻を付ける（行・水準・出し先は変えない）
     _startup_data()
     # 裏で動く処理（デーモンなので終了処理は不要）
     threading.Thread(target=mail_import.poll_loop, daemon=True).start()   # 利用通知メールの自動チェック（有効時のみ）
@@ -71,8 +72,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # スマホからの「PC の計測を止める」は小窓の API（widget_api）のものを渡す
     threading.Thread(target=gcal_sync.phone_poll_loop, args=(widget_api.pc_timer_state, widget_api.pc_timer_stop),
                      daemon=True).start()
-    threading.Thread(target=notion_writeback.writeback_loop, daemon=True).start()   # Notion への完了の書き戻しの送り直し
-    threading.Thread(target=notion_sync.startup_sync, daemon=True).start()   # Notion の取り込み（今日まだなら。以後はその日に初めて開いたとき）
+    # Notion の取り込み・書き戻しは止めた（2026-12-03 依頼者の決定 6。シートが唯一の正。データは消さずに残す）
+    # シート（Google スプレッドシート）の写しを読む・送信待ちを送る（起動の20秒後から30秒ごと。sheet_sync）
+    threading.Thread(target=sheet_sync.loop, daemon=True).start()
     threading.Thread(target=local_backup.backup_loop, daemon=True).start()    # ローカル日次バックアップ（7世代）
     gate_api.start_refresh_thread()   # 解放判定（gate_today）を60秒ごとに書き直す（ワーカーはこの結果を読む）
     # ⏱ 自動のタイマー：カメラと PC の様子から、約5秒ごとに始める・止めるを判断する（小窓へは /api/widget/command で伝える）
@@ -182,17 +184,21 @@ for _router in (
     money_api.router,       # 金銭管理
     mail_import.router,     # 利用通知メールの自動取り込み
     gcal_sync.router,       # Google連携（カレンダー同期・iPhone記録取り込み）
+    gas_admin_api.router,   # Apps Script の管理（PC の合言葉の入れ替え・シートの準備。PC の中からだけ）
     jobs_api.router,        # 就活
     gate_api.router,        # 🔒 解放判定・緊急解除
     todo_api.router,        # 📋 やること（must / habit / periodic）
     presence_api.router,    # 📷 Webカメラ在席判定（F22）
     activity_api.router,    # 📷 勉強ではない状態の判定（スマホ・深くもたれた姿勢）
     autotimer_api.router,   # ⏱ 自動のタイマー（保留への答え・オンオフ・PC の様子）
-    notion_sync.router,     # Notion 連携（読み取り＋完了の書き戻しだけ）
+    notion_sync.router,     # Notion 連携（取り込みは止めた。設定画面の状態の表示・手の取り込みの口だけ残す）
+    fatigue_api.router,     # 😮‍💨 疲れた の記録の一覧・集計・取り消し（2026-12-03）
+    sheet_api.router,       # シート（Google スプレッドシート）のやること・完了・思考メモ（2026-12-03）
     exemption_api.router,   # 💼 面接などの特例（AI 審査）
     policy_api.router,      # 画面が使う決まった値（読むだけ）
     remote_api.router,      # スマホ・iPad（Tailscale 経由）のホームと、その接続の設定
     tab_api.router,         # アプリのタブが開いているか（起動のときに新しいタブを開くかの判断。launcher.py）
+    uxlog_api.router,       # 画面の操作の記録（UX ログ。既定はオフ・PC の中からだけ。docs/UXLOG.md）
 ):
     app.include_router(_router)
 

@@ -1,5 +1,5 @@
 /* =====================================================================
-   ホームの共通部分（ルーレットのリール RouletteStage・見出し・ばねの動き）
+   ホームの共通部分（見出し・ばねの動き。ルーレットは 2026-12-07 に「次の1つ」へ：home-next.css）
    - 色・文字・間隔は tokens.css の変数だけ。行・まとまり・チェックは home.css（.hm-*）をそのまま使う
    - すべて .home.hm.hd の下に閉じる（ほかの画面・現在のホームには影響しない）
    - 動き：ばね（--spring＝少し弾む／--spring-smooth＝ほぼ弾まない。screens/home/motion.js と同じ値。値は tokens.css）
@@ -20,19 +20,6 @@
 
 /* ---- 共通：状態のカプセル（幅・色が変わるときは JS とばね） ---- */
 @keyframes hdRise { from { transform: translateY(70%); opacity: 0; } to { transform: none; opacity: 1; } }
-
-/* ---- 共通：スワイプできる行 ---- */
-.hd-swipe { position: relative; overflow: hidden; }
-.hd-swipe-acts { position: absolute; top: 0; right: 0; bottom: 0; display: flex; visibility: hidden; }
-.hd-swipe.is-active .hd-swipe-acts { visibility: visible; }
-.home.hm.hd button.hd-swipe-act {
-  flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  color: #fff; font-size: var(--fs-footnote); font-weight: 600; text-align: center;
-}
-.home.hm.hd button.hd-swipe-act svg { width: 20px; height: 20px; }
-.home.hm.hd button.hd-swipe-act.tint, .home.hm.hd button.hd-swipe-act.tint:hover { background: var(--tint); color: #fff; }
-.home.hm.hd button.hd-swipe-act.green, .home.hm.hd button.hd-swipe-act.green:hover { background: var(--c-green); color: #fff; }
-.hd-swipe-front { position: relative; background: var(--surface); touch-action: pan-y; will-change: transform; }
 
 /* ---- 共通：シート（ボタンの位置から開く・下へ引っぱって閉じる） ---- */
 .hd-backdrop { position: fixed; inset: 0; z-index: 400; background: rgba(0, 0, 0, 0.36); }
@@ -57,78 +44,6 @@
   .hd-pulse { animation: hdPulse 2s ease-in-out infinite; }
 }
 @keyframes hdPulse { 50% { opacity: 0.35; } }
-
-/* 舞台：リール＋（回す｜結果のカード） */
-.hdr-stage { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: var(--sp-4); padding: var(--sp-3) 0 var(--sp-2); }
-.hdr-reelbox {
-  position: relative; display: flex; align-items: center; justify-content: center;
-  height: var(--reelbox-h, 296px); overflow: hidden; border-radius: 20px; background: var(--surface);
-  transition: height 0.55s var(--spring-smooth);
-}
-.hdr-stage.is-landed { gap: 0; }
-.hdr-stage.is-landed .hdr-reelbox { --reelbox-h: 76px; border-radius: 20px 20px 0 0; }
-.hd-reel > .hd-reel-drum { transition: opacity 0.3s ease; }
-.hdr-stage.is-landed .hd-reel > .hd-reel-drum, .hdr-stage.is-landed .hd-reel-flap { opacity: 0; }
-
-.hd-reel {
-  position: relative; width: 100%; height: var(--reel-h); flex: 0 0 auto;
-  cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; outline: none;
-}
-.hd-reel:active { cursor: grabbing; }
-.hd-reel.is-disabled { cursor: default; }
-.hd-reel:focus-visible { outline: 2px solid var(--tint); outline-offset: -4px; border-radius: 20px; }
-.hd-reel-drum { position: absolute; inset: 0; perspective: 900px; transform-style: preserve-3d; }
-.hd-reel-face {
-  position: absolute; left: 0; right: 0; top: 50%; height: var(--row-h); margin-top: calc(var(--row-h) / -2);
-  display: flex; align-items: center; justify-content: center; padding: 0 56px;
-  font-size: 22px; line-height: 28px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  backface-visibility: hidden; will-change: transform;
-}
-/* 真ん中の帯：同じ円筒をもう 1 つ重ね、帯の中だけ濃く太く見せる（iPhone のピッカーと同じ見え方） */
-.hd-reel-band {
-  position: absolute; left: 12px; right: 12px; top: 50%; height: var(--row-h); margin-top: calc(var(--row-h) / -2);
-  border-radius: 12px; background: var(--surface-2); overflow: hidden; pointer-events: none;
-}
-/* 外側の円筒は帯の高さだけ見せない。帯の背景は半透明なので、隠さないと外側（細く小さい字）と内側（太く大きい字）の
-   同じ文字が重なり、二重に見える（iPhone のピッカーも、帯の外と中で描き分けている） */
-.hd-reel > .hd-reel-drum {
-  -webkit-mask-image: linear-gradient(180deg, #000 calc(50% - var(--row-h) / 2), transparent calc(50% - var(--row-h) / 2), transparent calc(50% + var(--row-h) / 2), #000 calc(50% + var(--row-h) / 2));
-  mask-image: linear-gradient(180deg, #000 calc(50% - var(--row-h) / 2), transparent calc(50% - var(--row-h) / 2), transparent calc(50% + var(--row-h) / 2), #000 calc(50% + var(--row-h) / 2));
-}
-.hd-reel-inner { top: calc(var(--reel-h) / -2 + var(--row-h) / 2); bottom: auto; height: var(--reel-h); left: -12px; right: -12px; }
-.hd-reel-inner .hd-reel-face { color: var(--label); font-weight: 700; font-size: 24px; }
-/* 爪（項目が通るたびに弾かれる）。帯の右端 */
-.hd-reel-flap {
-  transition: opacity 0.3s ease;
-  position: absolute; right: 18px; top: 50%; width: 14px; height: 18px; margin-top: -9px;
-  background: var(--label-2); clip-path: polygon(100% 0, 100% 100%, 0 50%); transform-origin: 100% 50%;
-  pointer-events: none;
-}
-
-.hdr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); }
-.home.hm.hd .hdr-roll { min-width: 300px; }
-.hdr-hint { flex: 1 1 100%; }
-
-/* 結果のカード（帯から広がる） */
-.hdr-card { background: var(--surface); border-radius: 0 0 20px 20px; padding: var(--sp-1) var(--sp-4) var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }
-.hdr-card-k { color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); }
-.hdr-card-acts { display: flex; gap: var(--sp-4); }
-.hdr-choices { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-.hdr-choice {
-  flex: 1 1 220px; min-width: 0; position: relative; display: flex; align-items: center; gap: var(--sp-3);
-  padding: 10px var(--sp-3) 10px var(--sp-4); border-radius: 12px; background: var(--surface-2); cursor: pointer;
-  box-shadow: inset 0 0 0 1.5px transparent; transition: box-shadow 0.2s ease, transform 0.4s var(--spring);
-}
-.hdr-choice:active { transform: scale(0.98); transition-duration: 0.08s; }
-.hdr-choice.on { box-shadow: inset 0 0 0 2px var(--tint); }
-.hdr-choice:has(.hdr-radio:focus-visible) { outline: 2px solid var(--tint); outline-offset: 2px; }
-.hdr-radio { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
-.hdr-choice-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
-.hdr-choice-title { font-size: var(--fs-headline); line-height: var(--lh-headline); font-weight: 600; overflow-wrap: anywhere; }
-.hdr-choice-sub { color: var(--label-2); font-size: var(--fs-footnote); line-height: var(--lh-footnote); }
-.hdr-choice-mark { width: 20px; height: 20px; color: var(--tint); flex: 0 0 auto; }
-.hdr-choice-mark svg { width: 20px; height: 20px; stroke-width: 2.4; }
-.home.hm.hd .hdr-start { width: 100%; }
 
 /* 動きを減らす */
 @media (prefers-reduced-motion: reduce) {

@@ -93,7 +93,6 @@ html[data-theme="light"] {
    ===================================================================== */
 :root {
   --green: #4CAF50;
-  --red: #ff4b4b;
   --yellow: #ffeb3b;
   --fc-max: 1180px;        /* 本文の最大幅（超ワイドでも間延びさせない） */
   --fc-col: 720px;         /* 1 列のときの最大幅 */
@@ -169,18 +168,14 @@ body.liquid-glass {
 }
 
 /* =====================================================================
-   黒／白のテーマの色（--ha-*。もとはアジェンダ型ホーム用。白テーマでシェルの背景にも使う）
+   黒／白のテーマの色（--ha-bg・--ha-fg。白テーマのシェルの背景と文字、今日の時間の上の背景 --tl-page）
    黒（既定）／白 は html[data-theme] で切り替える（その他 › 設定）
    ===================================================================== */
 :root {
-  --ha-bg: #121315; --ha-panel: #1a1c20; --ha-panel2: #22252a; --ha-fg: #ececec; --ha-sub: #8e939b; --ha-line: #2a2d33;
-  --ha-acc: #3fb66b; --ha-acc-fg: #0c1a10; --ha-ev: rgba(91, 141, 239, 0.25); --ha-habit: rgba(63, 182, 107, 0.22);
-  --ha-class: rgba(175, 82, 222, 0.28); --ha-life: rgba(110, 116, 128, 0.2); --ha-now: #ff5d5d; --ha-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --ha-bg: #121315; --ha-fg: #ececec;
 }
 html[data-theme="light"] {
-  --ha-bg: #f7f6f2; --ha-panel: #ffffff; --ha-panel2: #efeee8; --ha-fg: #1c1c1c; --ha-sub: #73757a; --ha-line: #e3e1da;
-  --ha-acc: #2f9e5a; --ha-acc-fg: #ffffff; --ha-ev: rgba(63, 116, 214, 0.18); --ha-habit: rgba(47, 158, 90, 0.2);
-  --ha-class: rgba(140, 70, 190, 0.2); --ha-life: rgba(120, 122, 130, 0.18); --ha-now: #e5484d; --ha-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  --ha-bg: #f7f6f2; --ha-fg: #1c1c1c;
 }
 
 /* =====================================================================
@@ -224,7 +219,7 @@ html[data-theme="light"] .sft {
 /* ホームの状態のカプセル（Island.jsx） */
 .hd-soft { --island-bg: rgba(44, 44, 46, 0.78); --island-fg: var(--label); --island-line: var(--mat-edge); }
 html[data-theme="light"] .hd-soft { --island-bg: rgba(255, 255, 255, 0.82); }
-/* ホームとタブバーの読みやすさ（.read-b。理由は home-read.css の先頭） */
+/* ホームとタブバーの読みやすさ（.read-b。理由は home-soft.css の「文字の読みやすさ」の節） */
 .hd-soft.read-b, .hd-softbar.read-b {
   --label-2: rgba(235, 235, 245, 0.72);
   --label-3: rgba(235, 235, 245, 0.5);
@@ -243,12 +238,12 @@ html[data-theme="light"] .hd-soft.read-b, html[data-theme="light"] .hd-softbar.r
    Apple のカレンダー（ダークモード）と同じ考え方：種類の色を薄く敷いた面＋左端の濃い棒＋読みやすい文字
    - --tl-X：種類の色（左端の棒・点・凡例）。背景に対して 3:1 以上（WCAG 1.4.11）
      ライトは Apple の「コントラストを上げる」ときの色（明るい色のままでは白い背景で 3:1 に届かないため）
-   - --tl-X-text：その種類の面の上の名前。面に対して黒は 7:1 以上・白は 5:1 以上（WCAG 1.4.3 の 4.5:1 より上）。
+   - --tl-X-text：その種類の面の上の名前（面を敷く fixed・event・habit・rec・free・sheet だけ）。面に対して黒は 7:1 以上・白は 5:1 以上（WCAG 1.4.3 の 4.5:1 より上）。
      黒は種類の色を白へ寄せた明るい色、白は黒へ寄せた濃い色
    - --tl-fill / --tl-past：面の濃さ（種類の色を何 % 敷くか。過ぎた時間は薄く。文字の濃さは変えない）
    - --tl-sub：面の上の2行目（時刻）。面に対して 4.5:1 以上
    種類：fixed＝時間割（授業・生活の決まった時間）／event＝予定（自分で入れた予定・Google）／habit＝習慣／
-   rec＝記録（実績・勉強の計測）／free＝空き／notion＝Notion／pc＝PC を使っていた／seat＝カメラで席にいた／
+   rec＝記録（実績・勉強の計測）／free＝空き／sheet＝シート／pc＝PC を使っていた／seat＝カメラで席にいた／
    due＝締切／meet＝人と会う／resv＝予約
    ===================================================================== */
 :root {
@@ -262,12 +257,12 @@ html[data-theme="light"] .hd-soft.read-b, html[data-theme="light"] .hd-softbar.r
   --tl-habit: #BF5AF2;  --tl-habit-text: #E2B3F9;
   --tl-rec: #8E8E93;    --tl-rec-text: #C9C9CB;
   --tl-free: #30D158;   --tl-free-text: #8FE6A5;
-  --tl-notion: #FF375F; --tl-notion-text: #FFA7B9;
-  --tl-pc: #66D4CF;     --tl-pc-text: #A6E6E3;
-  --tl-seat: #FFD60A;   --tl-seat-text: #FFE358;
-  --tl-due: #FF9F0A;    --tl-due-text: #FFCB7B;
-  --tl-meet: #0A84FF;   --tl-meet-text: #93C9FF;
-  --tl-resv: #AC8E68;   --tl-resv-text: #D7C9B7;
+  --tl-sheet: #FF375F; --tl-sheet-text: #FFA7B9;
+  --tl-pc: #66D4CF;
+  --tl-seat: #FFD60A;
+  --tl-due: #FF9F0A;
+  --tl-meet: #0A84FF;
+  --tl-resv: #AC8E68;
 }
 html[data-theme="light"] {
   --tl-fill: 16%;
@@ -280,10 +275,10 @@ html[data-theme="light"] {
   --tl-habit: #8944AB;  --tl-habit-text: #7B3D9A;
   --tl-rec: #6C6C70;    --tl-rec-text: #59595C;
   --tl-free: #248A3D;   --tl-free-text: #1B662D;
-  --tl-notion: #D30F45; --tl-notion-text: #AD0C39;
-  --tl-pc: #0C817B;     --tl-pc-text: #096560;
-  --tl-seat: #B25000;   --tl-seat-text: #924200;
-  --tl-due: #C93400;    --tl-due-text: #A52B00;
-  --tl-meet: #0040DD;   --tl-meet-text: #0040DD;
-  --tl-resv: #7F6545;   --tl-resv-text: #6B553A;
+  --tl-sheet: #D30F45; --tl-sheet-text: #AD0C39;
+  --tl-pc: #0C817B;
+  --tl-seat: #B25000;
+  --tl-due: #C93400;
+  --tl-meet: #0040DD;
+  --tl-resv: #7F6545;
 }

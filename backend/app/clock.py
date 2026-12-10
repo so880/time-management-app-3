@@ -23,6 +23,11 @@ def timestamp() -> float:
     return now().timestamp()
 
 
+def from_timestamp(ts: float) -> datetime:
+    """UNIX 秒 → PC の時計の日時（記録の時刻から日付・時刻の文字を作るとき。datetime.fromtimestamp を各所に書かない）"""
+    return datetime.fromtimestamp(float(ts))
+
+
 def today(at: datetime | None = None) -> date:
     return (at or now()).date()
 

@@ -63,11 +63,11 @@ export function importantOf(d, reMeet = RE_MEET_FALLBACK) {
       : /面接|面談|就活/.test(c.tag) || RE_MEET.test(c.title) ? 'meet' : typeOf(c.title, RE_MEET)
     out.push({ key: 'g' + (g.id || i), type, title: c.title, tag: c.tag, done: c.done, time: g.allday ? '' : g.start || '' })
   }
-  // Notion の予定（作業予定とルーティンは大事な予定に数えない）。種類「締切」は締切、「面接・面談」は人と会う
-  for (const n of d.notion ?? []) {
-    if (n.origin === 'work' || n.kind === 'ルーティン' || RE_ROUTINE.test(n.title)) continue
-    const type = n.kind === '締切' || RE_DUE.test(n.title) ? 'due' : n.kind === '面接・面談' ? 'meet' : typeOf(n.title, RE_MEET)
-    out.push({ key: 'n' + n.id, type, title: n.title, tag: n.kind, done: !!n.done, time: n.allday ? '' : n.start || '', src: 'notion' })
+  // シート（Google スプレッドシート）：やることの締切は締切、予定タブの行は名前で見分ける（決まりきった予定は出さない）
+  for (const [i, s] of (d.sheet ?? []).entries()) {
+    if (s.kind !== 'due' && RE_ROUTINE.test(s.title)) continue
+    const type = s.kind === 'due' ? 'due' : typeOf(s.title, RE_MEET)
+    out.push({ key: 's' + (s.id || i) + s.kind, type, title: s.title, tag: s.category, done: false, time: s.allday ? '' : s.start || '', src: 'sheet' })
   }
   for (const j of d.jobs ?? []) {
     const label = `${j.company || ''} ${j.label || ''}`.trim()

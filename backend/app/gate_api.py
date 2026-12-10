@@ -37,14 +37,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import ai_client, clock, config, crud, life_assignments, loops, models, policy, remote_access, schemas
+from .secret_keys import GAS_TOKEN_PENDING_KEY
 from .database import SessionLocal, get_db
 from .services import activity, autotimer, exemptions, gate, presence, quota
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-
-
-# ---------- 面接などの特例 ----------
 
 
 # ---------- 判定 ----------
@@ -151,10 +149,15 @@ LOCKED_SETTING_KEYS = {"block_enabled", "block_process_list",
 #   remote_*              … スマホから使う（Tailscale）の設定。PC の中から専用の API（remote_api.set_config）でだけ変える
 #   autotimer_*           … 自動のタイマーの保留・計測中の区間・オンオフ（services/autotimer）。偽の保留を書いて答えれば
 #                           計測していない時間を数えさせられるため、本体だけが書く（オンオフは専用 API autotimer_api）
+#   gas_token_pending / gas_token_rotated … PC の合言葉の入れ替えの途中の値・入れ替えた日時（gcal_sync.rotate_token だけが書く）。
+#                           途中の値を書き換えられると、本体が「取り戻し」で任意の合言葉に替えてしまうため
+GAS_TOKEN_ROTATED_KEY = "gas_token_rotated"
 PROTECTED_SETTING_KEYS = {"gate_today", "emergency_unlock_day", "habit_options", "presence_rate_min",
                           "day_setup_date", "widget_sessions", *policy.OFF_DATE_KEYS.values(),
                           *remote_access.REMOTE_SETTING_KEYS, *presence.SETTING_KEYS, "camera_index",
-                          *activity.SETTING_KEYS, *autotimer.SETTING_KEYS}
+                          *activity.SETTING_KEYS, *autotimer.SETTING_KEYS,
+                          quota.KEY_RENAMES,   # 習慣の名前の付け替えの表（本体だけが書く。2026-12-01）
+                          GAS_TOKEN_PENDING_KEY, GAS_TOKEN_ROTATED_KEY}
 # Google 連携の接続先と合言葉。連携先を差し替えると偽の「面接」予定で特例を作れるため、
 # 制限中（ノルマ・勉強目標が未達成）は変更を拒否し、接続先は Apps Script の公式の場所だけ受け付ける（2026-11-06）
 GAS_SETTING_KEYS = {"gas_url", "gas_token"}
@@ -186,6 +189,18 @@ def _unmet_text(st: dict) -> str:
     return "・".join(unmet) + "。ノルマと勉強目標を達成し、ゲームの時間帯の中で変更してください"
 
 
+GAS_LOCKED_DETAIL = "制限中は Google 連携の URL・合言葉を変更できません"
+
+
+def require_gas_change_allowed(db: Session, st: dict | None = None) -> None:
+    """Google 連携の URL・合言葉を変えてよいか（今日のノルマと勉強目標を達成し、ゲームの時間帯の中）。だめなら 423。
+    /api/settings からの変更と、合言葉の入れ替え（gas_admin_api.token_rotate）の両方がこれを通す"""
+    st = st if st is not None else gate.gate_state(db)
+    if st.get("tasks_done") and st.get("game_base"):
+        return
+    raise HTTPException(status_code=423, detail=GAS_LOCKED_DETAIL + "（" + _unmet_text(st) + "）")
+
+
 def check_settings_change(db: Session, changes: dict) -> None:
     """設定変更を検査する（DB には書かない）。
     - 本体だけが書くキー（PROTECTED_SETTING_KEYS）の書き換えは常に拒否（423）
@@ -213,8 +228,7 @@ def check_settings_change(db: Session, changes: dict) -> None:
     if st.get("tasks_done") and st.get("game_base"):
         return  # ノルマと勉強目標を達成していて、ゲームができる時間帯の中なら自由に変えられる
     if gas_changed:
-        raise HTTPException(status_code=423, detail="制限中は Google 連携の URL・合言葉を変更できません（"
-                            + _unmet_text(st) + "）")
+        require_gas_change_allowed(db, st)
     bad = []
     for k in keys:
         new = changes[k]

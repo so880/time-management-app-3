@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import * as api from '../../../api.js'
 import { confirmDialog } from '../../../lib/confirm.js'
-import { ChoiceBadge, ChoiceSelect, EMPTY_EVENT, StatusChips, fmtSpan, statusColor } from './jobParts.jsx'
+import { ChoiceSelect, DateRange, EventRow, StatusChips, TimeRange, fmtSpan, statusColor, useEventForm } from './jobParts.jsx'
 
 // 🗂 書類・メモ（タイトルは自由。ESや面接メモなど。クリックで開閉。中身は欄の外を押したときに保存）
 function JobDocs({ app, act, busy, showToast }) {
@@ -50,12 +50,11 @@ function JobDocs({ app, act, busy, showToast }) {
 
 // 📅 日程の一覧と追加
 function JobEvents({ app, act, busy, showToast }) {
-  const [evForm, setEvForm] = useState(EMPTY_EVENT)
-  const set = (k) => (e) => setEvForm((f) => ({ ...f, [k]: e.target.value }))
+  const ev = useEventForm()
   const addEvent = async () => {
-    if (!evForm.date) { showToast?.('日付を入力してください'); return }
-    const r = await act(() => api.addJobEvent({ applicationId: app.id, ...evForm }))
-    if (r.ok) setEvForm(EMPTY_EVENT)
+    if (!ev.form.date) { showToast?.('日付を入力してください'); return }
+    const r = await act(() => api.addJobEvent({ applicationId: app.id, ...ev.form }))
+    if (r.ok) ev.reset()
   }
   return (
     <div className="job-block">
@@ -63,26 +62,15 @@ function JobEvents({ app, act, busy, showToast }) {
         📅 日程（期間ものは終了日も。候補日が複数あるときは「第N希望」を付けると希望順に並びます）
       </div>
       {app.events.map((e) => (
-        <div key={e.id} className="job-event-row">
-          <span>
-            {e.label || '日程'}｜{fmtSpan(e)} <ChoiceBadge choice={e.choice} />
-          </span>
-          <button type="button" className="icon" aria-label="この日程を削除" onClick={() => act(() => api.deleteJobEvent(e.id))}>✕</button>
-        </div>
+        <EventRow key={e.id} e={e} fallback="日程" removeLabel="この日程を削除" onRemove={() => act(() => api.deleteJobEvent(e.id))} />
       ))}
       <div className="edit-row">
-        <input type="text" placeholder="例: 一次面接 / インターン本番" value={evForm.label} onChange={set('label')} />
-        <ChoiceSelect value={evForm.choice} onChange={(v) => setEvForm((f) => ({ ...f, choice: v }))} />
+        <input type="text" placeholder="例: 一次面接 / インターン本番" value={ev.form.label} onChange={ev.set('label')} />
+        <ChoiceSelect value={ev.form.choice} onChange={ev.setChoice} />
       </div>
+      <div className="edit-row"><DateRange {...ev} /></div>
       <div className="edit-row">
-        <input type="date" value={evForm.date} onChange={set('date')} aria-label="日付" />
-        <span>〜</span>
-        <input type="date" value={evForm.endDate} onChange={set('endDate')} aria-label="終了日" />
-      </div>
-      <div className="edit-row">
-        <input type="time" value={evForm.start} onChange={set('start')} aria-label="開始" />
-        <span>〜</span>
-        <input type="time" value={evForm.end} onChange={set('end')} aria-label="終了" />
+        <TimeRange {...ev} />
         <button type="button" className="small" onClick={addEvent} disabled={busy}>＋ 追加</button>
       </div>
     </div>

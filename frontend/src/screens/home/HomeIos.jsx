@@ -12,6 +12,7 @@ import { inRangeAt } from '../../lib/schedule.js'
 import { refreshGateStatus, useGateStatus, usePresenceConfig } from '../../lib/sharedPoll.js'
 import { useMedia } from '../../lib/useMedia.js'
 import { useToday } from '../../lib/useToday.js'
+import { useSheet } from '../../lib/useSheet.js'
 
 // 📐 横幅が広い横画面（wide）は 2 列、それ以外は縦に積む。ページ全体はスクロールしない（styles/base.css .fit-page）
 const MQ_WIDE = '(min-width: 1000px) and (orientation: landscape)'
@@ -21,7 +22,7 @@ function HomeIos({ settings, state, logs, onStateChange, resetTick, onOpenPage, 
   const today = useToday()
   // 📐 画面比率に合わせた並びと、やること／予定の切り替え
   const wide = useMedia(MQ_WIDE)
-  const [pane, setPane] = useState('todo')
+  const [pane, setPane] = useState('due')   // 最初は「締め切り」（2026-12-07 依頼者の決定）
   // 横画面はウルトラワイドの横幅を使う：本文の最大幅 1180px → 1640px。縦置き・スマホは元のまま
   useEffect(() => {
     const root = document.documentElement
@@ -48,8 +49,10 @@ function HomeIos({ settings, state, logs, onStateChange, resetTick, onOpenPage, 
   const todo = useHomeTodo({ gate, refreshTodo, showToast })
   const timer = useHomeTimer({ showToast, refreshTodo })
   const roulette = useHomeRoulette({ state, onStateChange, showToast })
-  const study = useHomeStudy({ state, logs, settings, onStateChange, showToast, gate, brief, liveMin: timer.liveMin, resetTick, today })
+  const study = useHomeStudy({ state, logs, settings, onStateChange, showToast, gate, brief, counts: timer.counts, resetTick, today })
   const eventForm = useHomeEventForm({ showToast, setBrief, today })
+  // シートの締め切りが近いもの（「締め切り」の面・問い・完了のシート。解除の条件には入らない）
+  const sheet = useSheet(showToast)
 
   // いまの予定（時間割・予定・Google の終日でないもの）
   const hm = hmOf(now)
@@ -63,8 +66,8 @@ function HomeIos({ settings, state, logs, onStateChange, resetTick, onOpenPage, 
 
   const home = useMemo(() => ({
     state, settings, now, wide, pane, setPane, showToast, onOpenPage, gate, cam, refreshTodo,
-    todo, timer, roulette, study, day,
-  }), [state, settings, now, wide, pane, showToast, onOpenPage, gate, cam, refreshTodo, todo, timer, roulette, study, day])
+    todo, timer, roulette, study, day, sheet,
+  }), [state, settings, now, wide, pane, showToast, onOpenPage, gate, cam, refreshTodo, todo, timer, roulette, study, day, sheet])
 
   return <DirSoft home={home} />
 }

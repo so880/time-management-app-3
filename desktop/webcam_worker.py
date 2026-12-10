@@ -31,14 +31,21 @@
 無ければ logs/webcam.log に1行書いて、10分ごとに再確認するだけ（カメラは開かない）。
 本体との連絡は appctl.api_get / api_post（接続先は runtime.json の番号）。ログは logs/webcam.log（大きくなったら回す）。
 """
-import base64
-import hashlib
 import os
-import sys
-import time
-from pathlib import Path
 
-import appctl
+# numpy（の行列計算の OpenBLAS）は、読み込んだときに論理コアの数だけ計算用のスレッドと作業用のメモリを用意する
+# （この PC では +約480MB の Private メモリ・+15 スレッド。2026-11-26 に計測）。ここで使う行列はどれも小さく（姿勢の点 39×2 など）
+# 1スレッドで足りる。numpy を読み込む前（activity_vision・cv2 より前）に1にする。1にしても判定の数値・時間は同じだった
+# （作り物の画像で顔検出・姿勢・スマホらしい物の数値を比べて一致、1回の判定は約130ms のまま）。環境変数で決めてあればそれを使う
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+import base64  # noqa: E402
+import hashlib  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import appctl  # noqa: E402
 
 try:
     import activity_vision   # 勉強ではない状態の判定に使う数値（numpy が要る。無ければその判定だけしない）
@@ -453,153 +460,193 @@ class ActivitySampler:
         return out
 
 
-def main() -> None:
-    log(f"webcam_worker 開始: {sys.executable}")
+def _wait_for_cv2():
+    """OpenCV を読み込む。入っていないときは10分ごとに再確認（ensure_workers が起こし直しても静かに待つ）"""
     cv2 = _import_cv2()
-    if cv2 is None:
-        # 入っていないときは10分ごとに再確認（ensure_workers が起こし直しても静かに待つ）
-        while cv2 is None:
-            time.sleep(600)
-            cv2 = _import_cv2()
+    while cv2 is None:
+        time.sleep(600)
+        cv2 = _import_cv2()
     try:
         cv2.setNumThreads(CV_THREADS)
     except Exception as e:
         log(f"OpenCV のスレッド数を変えられません（そのまま使います）: {type(e).__name__}: {e}")
-    act = ActivitySampler(cv2)
-    act_want: dict = {}
-    cam = Camera(cv2, int(ENV_CAMERA_INDEX) if ENV_CAMERA_INDEX.isdigit() else 0)
-    if ENV_CAMERA_INDEX:
-        log(f"環境変数 FC_CAMERA_INDEX={ENV_CAMERA_INDEX} を優先します（設定の camera_index は無視）")
-    secret = Secret()
-    buf = SampleBuffer()
-    cfg = None
-    last_cfg = last_sample = last_preview_poll = last_preview = 0.0
-    last_act_poll = last_act = 0.0
-    preview_on = False
-    cam_fail_logged = cfg_fail_logged = send_fail_logged = False
-    bad_index_logged = None
-    while True:
-        now_ts = time.time()
-        if now_ts - last_cfg >= CONFIG_EVERY or cfg is None:
-            try:
-                cfg = api_get("/api/presence/config")
-                cfg_fail_logged = False
-            except Exception as e:   # 本体未起動など：カメラを閉じて待つ（ログは続けて失敗した最初の1回だけ）
-                if not cfg_fail_logged:
-                    log(f"本体から設定を読めません（カメラを閉じて待ちます）: {type(e).__name__}: {e}")
-                    cfg_fail_logged = True
-                cfg = None
-            last_cfg = now_ts
-        if not cfg:
-            cam.close()
-            time.sleep(5)
-            continue
-        if not ENV_CAMERA_INDEX:
-            try:
-                cam.set_index(int(cfg.get("camera_index") or 0))
-            except (TypeError, ValueError):
-                if cfg.get("camera_index") != bad_index_logged:
-                    bad_index_logged = cfg.get("camera_index")
-                    log(f"camera_index の値が読めません（前の番号のまま）: {bad_index_logged!r}")
-        want_presence = bool(cfg.get("monitor"))
-        # 映り方の確認：画面が開いている間だけ（本体の印を約1秒ごとに見る）
-        if now_ts - last_preview_poll >= PREVIEW_POLL_SEC:
-            last_preview_poll = now_ts
-            try:
-                preview_on = bool((send("/api/presence/preview/wanted", None, secret, method="GET") or {}).get("active"))
-            except Exception:
-                preview_on = False
-        # 勉強ではない状態の判定：小窓のタイマーの間・評価の間だけ（カメラを使ってよい時間のときだけ聞く）
-        if not cfg.get("camera_ok") or act.failed:
-            act_want = {}
-        elif now_ts - last_act_poll >= ACTIVITY_POLL_SEC:
-            last_act_poll = now_ts
-            try:
-                act_want = send("/api/activity/wanted", None, secret, method="GET") or {}
-            except Exception:
-                act_want = {}
-        want_activity = bool(act_want.get("active"))
-        if (cfg.get("camera") or {}).get("test_pending"):
-            cfg["camera"]["test_pending"] = False
-            camera_check(cam, secret)
-            if not (want_presence or preview_on or want_activity):
-                cam.close()
-        if act.buf.due(now_ts) or (act.buf.items and not want_activity):
-            items = act.buf.take()
-            try:
-                send("/api/activity/samples", {"samples": items}, secret)
-            except Exception as e:
-                act.buf.put_back(items, now_ts)
-                if not send_fail_logged:
-                    log(f"判定の数値を送れません（次にまとめて送ります）: {type(e).__name__}: {e}")
-                    send_fail_logged = True
-        if buf.due(now_ts) or (buf.items and not want_presence):
-            items = buf.take()
-            try:
-                send("/api/presence/ping", {"samples": items}, secret)
-                send_fail_logged = False
-            except Exception as e:
-                buf.put_back(items, now_ts)
-                if not send_fail_logged:
-                    log(f"在席のサンプルを送れません（次にまとめて送ります）: {type(e).__name__}: {e}")
-                    send_fail_logged = True
-        if not (want_presence or preview_on or want_activity):
-            cam.close()
-            time.sleep(1)
-            continue
-        need_sample = want_presence and now_ts - last_sample >= SAMPLE_SEC
-        need_activity = want_activity and now_ts - last_act >= float(act_want.get("sample_sec") or SAMPLE_SEC)
-        need_preview = preview_on and now_ts - last_preview >= 1.0 / PREVIEW_FPS
-        if not (need_sample or need_preview or need_activity):
-            time.sleep(0.05)
-            continue
-        frame = cam.grab()
-        if frame is None:
-            if not cam_fail_logged:
-                log(f"カメラを開けません（index={cam.index}。他のアプリが使用中か、接続を確認）")
-                cam_fail_logged = True
-            if need_preview:
-                last_preview = now_ts
-                try:
-                    send("/api/presence/preview/frame", {"error": f"カメラを開けません（番号 {cam.index}）"}, secret)
-                except Exception as e:
-                    log(f"映り方の確認の報告に失敗: {type(e).__name__}: {e}")
-            time.sleep(2 if preview_on else 15)
-            continue
-        cam_fail_logged = False
-        a = None
-        if need_sample or need_preview or need_activity:
-            try:
-                a = cam.analyze(frame)
-            except Exception as e:
-                log(f"顔検出に失敗: {type(e).__name__}: {e}")
-        if need_sample:
-            last_sample = now_ts
-            if a is not None:
-                buf.add(make_sample(now_ts, a["faces"], a["brightness"], idle_now(), cam.detector.name), now_ts)
-        if need_activity:
-            last_act = now_ts
-            if a is not None:
-                try:
-                    item = act.sample(frame, a, now_ts, idle_now(), act_want)
-                    if item is not None:
-                        act.buf.add(item, now_ts)
-                except Exception as e:
-                    log(f"判定の数値を取れません: {type(e).__name__}: {e}")
-        if need_preview and a is not None:
-            last_preview = now_ts
-            try:
-                send("/api/presence/preview/frame",
-                     preview_payload(cv2, frame, a["faces"], a["scale"], a["brightness"], cam.detector.name), secret)
-            except appctl.ApiError as e:
-                if e.status == 409:
-                    preview_on = False   # 画面が閉じられた・2分たった
-                else:
-                    log(f"映り方の確認の画像を送れません: {e}")
-            except Exception as e:
-                log(f"映り方の確認の画像を送れません: {type(e).__name__}: {e}")
-        time.sleep(0.05)
+    return cv2
 
+
+class Worker:
+    """main の1回分（step）と、回をまたいで覚えておくこと（最後に聞いた・撮った時刻、続けて失敗したときの記録の印）"""
+
+    def __init__(self, cv2):
+        self.cv2 = cv2
+        self.act = ActivitySampler(cv2)
+        self.act_want: dict = {}
+        self.cam = Camera(cv2, int(ENV_CAMERA_INDEX) if ENV_CAMERA_INDEX.isdigit() else 0)
+        if ENV_CAMERA_INDEX:
+            log(f"環境変数 FC_CAMERA_INDEX={ENV_CAMERA_INDEX} を優先します（設定の camera_index は無視）")
+        self.secret = Secret()
+        self.buf = SampleBuffer()
+        self.cfg = None
+        self.last_cfg = self.last_sample = self.last_preview_poll = self.last_preview = 0.0
+        self.last_act_poll = self.last_act = 0.0
+        self.preview_on = False
+        self.cam_fail_logged = self.cfg_fail_logged = self.send_fail_logged = False
+        self.bad_index_logged = None
+
+    def step(self) -> float:
+        """1回分。次の回まで待つ秒数を返す"""
+        now_ts = time.time()
+        self._read_config(now_ts)
+        if not self.cfg:
+            self.cam.close()
+            return 5
+        self._apply_camera_index()
+        want_presence = bool(self.cfg.get("monitor"))
+        self._poll_preview(now_ts)
+        want_activity = self._poll_activity(now_ts)
+        if (self.cfg.get("camera") or {}).get("test_pending"):
+            self.cfg["camera"]["test_pending"] = False
+            camera_check(self.cam, self.secret)
+            if not (want_presence or self.preview_on or want_activity):
+                self.cam.close()
+        self._flush(now_ts, want_presence, want_activity)
+        if not (want_presence or self.preview_on or want_activity):
+            self.cam.close()
+            return 1
+        need_sample = want_presence and now_ts - self.last_sample >= SAMPLE_SEC
+        need_activity = (want_activity
+                         and now_ts - self.last_act >= float(self.act_want.get("sample_sec") or SAMPLE_SEC))
+        need_preview = self.preview_on and now_ts - self.last_preview >= 1.0 / PREVIEW_FPS
+        if not (need_sample or need_preview or need_activity):
+            return 0.05
+        frame = self.cam.grab()
+        if frame is None:
+            self._camera_failed(now_ts, need_preview)
+            return 2 if self.preview_on else 15
+        self.cam_fail_logged = False
+        a = None
+        try:
+            a = self.cam.analyze(frame)
+        except Exception as e:
+            log(f"顔検出に失敗: {type(e).__name__}: {e}")
+        if need_sample:
+            self.last_sample = now_ts
+            if a is not None:
+                self.buf.add(make_sample(now_ts, a["faces"], a["brightness"], idle_now(), self.cam.detector.name),
+                             now_ts)
+        if need_activity:
+            self.last_act = now_ts
+            if a is not None:
+                self._sample_activity(frame, a, now_ts)
+        if need_preview and a is not None:
+            self.last_preview = now_ts
+            self._send_preview(frame, a)
+        return 0.05
+
+    def _read_config(self, now_ts: float) -> None:
+        """設定・監視可否（CONFIG_EVERY 秒ごと。読めなかった次の回はすぐ読み直す）"""
+        if now_ts - self.last_cfg >= CONFIG_EVERY or self.cfg is None:
+            try:
+                self.cfg = api_get("/api/presence/config")
+                self.cfg_fail_logged = False
+            except Exception as e:   # 本体未起動など：カメラを閉じて待つ（ログは続けて失敗した最初の1回だけ）
+                if not self.cfg_fail_logged:
+                    log(f"本体から設定を読めません（カメラを閉じて待ちます）: {type(e).__name__}: {e}")
+                    self.cfg_fail_logged = True
+                self.cfg = None
+            self.last_cfg = now_ts
+
+    def _apply_camera_index(self) -> None:
+        if ENV_CAMERA_INDEX:
+            return
+        try:
+            self.cam.set_index(int(self.cfg.get("camera_index") or 0))
+        except (TypeError, ValueError):
+            if self.cfg.get("camera_index") != self.bad_index_logged:
+                self.bad_index_logged = self.cfg.get("camera_index")
+                log(f"camera_index の値が読めません（前の番号のまま）: {self.bad_index_logged!r}")
+
+    def _poll_preview(self, now_ts: float) -> None:
+        """映り方の確認：画面が開いている間だけ（本体の印を約1秒ごとに見る）"""
+        if now_ts - self.last_preview_poll >= PREVIEW_POLL_SEC:
+            self.last_preview_poll = now_ts
+            try:
+                wanted = send("/api/presence/preview/wanted", None, self.secret, method="GET") or {}
+                self.preview_on = bool(wanted.get("active"))
+            except Exception:
+                self.preview_on = False
+
+    def _poll_activity(self, now_ts: float) -> bool:
+        """勉強ではない状態の判定：小窓のタイマーの間・評価の間だけ（カメラを使ってよい時間のときだけ聞く）"""
+        if not self.cfg.get("camera_ok") or self.act.failed:
+            self.act_want = {}
+        elif now_ts - self.last_act_poll >= ACTIVITY_POLL_SEC:
+            self.last_act_poll = now_ts
+            try:
+                self.act_want = send("/api/activity/wanted", None, self.secret, method="GET") or {}
+            except Exception:
+                self.act_want = {}
+        return bool(self.act_want.get("active"))
+
+    def _flush(self, now_ts: float, want_presence: bool, want_activity: bool) -> None:
+        """たまった数値・サンプルを送る（SEND_EVERY 秒ごと。取らなくなったら残りをすぐ）。送れなければ次にまとめて送る"""
+        if self.act.buf.due(now_ts) or (self.act.buf.items and not want_activity):
+            items = self.act.buf.take()
+            try:
+                send("/api/activity/samples", {"samples": items}, self.secret)
+            except Exception as e:
+                self.act.buf.put_back(items, now_ts)
+                if not self.send_fail_logged:
+                    log(f"判定の数値を送れません（次にまとめて送ります）: {type(e).__name__}: {e}")
+                    self.send_fail_logged = True
+        if self.buf.due(now_ts) or (self.buf.items and not want_presence):
+            items = self.buf.take()
+            try:
+                send("/api/presence/ping", {"samples": items}, self.secret)
+                self.send_fail_logged = False
+            except Exception as e:
+                self.buf.put_back(items, now_ts)
+                if not self.send_fail_logged:
+                    log(f"在席のサンプルを送れません（次にまとめて送ります）: {type(e).__name__}: {e}")
+                    self.send_fail_logged = True
+
+    def _camera_failed(self, now_ts: float, need_preview: bool) -> None:
+        if not self.cam_fail_logged:
+            log(f"カメラを開けません（index={self.cam.index}。他のアプリが使用中か、接続を確認）")
+            self.cam_fail_logged = True
+        if need_preview:
+            self.last_preview = now_ts
+            try:
+                send("/api/presence/preview/frame", {"error": f"カメラを開けません（番号 {self.cam.index}）"}, self.secret)
+            except Exception as e:
+                log(f"映り方の確認の報告に失敗: {type(e).__name__}: {e}")
+
+    def _sample_activity(self, frame, a: dict, now_ts: float) -> None:
+        try:
+            item = self.act.sample(frame, a, now_ts, idle_now(), self.act_want)
+            if item is not None:
+                self.act.buf.add(item, now_ts)
+        except Exception as e:
+            log(f"判定の数値を取れません: {type(e).__name__}: {e}")
+
+    def _send_preview(self, frame, a: dict) -> None:
+        try:
+            send("/api/presence/preview/frame",
+                 preview_payload(self.cv2, frame, a["faces"], a["scale"], a["brightness"], self.cam.detector.name),
+                 self.secret)
+        except appctl.ApiError as e:
+            if e.status == 409:
+                self.preview_on = False   # 画面が閉じられた・2分たった
+            else:
+                log(f"映り方の確認の画像を送れません: {e}")
+        except Exception as e:
+            log(f"映り方の確認の画像を送れません: {type(e).__name__}: {e}")
+
+
+def main() -> None:
+    log(f"webcam_worker 開始: {sys.executable}")
+    worker = Worker(_wait_for_cv2())
+    while True:
+        time.sleep(worker.step())
 
 if __name__ == "__main__":
     try:

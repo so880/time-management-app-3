@@ -31,6 +31,8 @@ class FaceCard(QFrame):
         # 画面のふち用：経過秒・タスク名・開いた割合・中身の出方・合図のふくらみ・指している操作・始めた時刻
         self._edge = {"elapsed": 0, "task": "", "hover": 0.0, "content": 0.0, "peek": 0.0, "hot": None,
                       "since": ""}
+        # 計測中の数える分（画面のふち用）：短い文「数えた 18分」・注意（数えていないとき）。QuickWidget._push_counting が渡す
+        self._counting = {"short": "", "warn": ""}
         self._face = None    # 面の表示内容（QuickWidget._layout_face が渡す）
         self._morph = None   # 形が変わる途中（QuickWidget._morph_to が渡す）
 
@@ -62,6 +64,13 @@ class FaceCard(QFrame):
             "since": since or "",
         }
         self.update()
+
+    def set_counting(self, short, warn):
+        """画面のふちに出す「数えた 18分」と、数えていないときの注意（2026-12-01）"""
+        new = {"short": short or "", "warn": warn or ""}
+        if new != self._counting:
+            self._counting = new
+            self.update()
 
     def set_morph(self, morph):
         self._morph = morph
@@ -128,8 +137,19 @@ class FaceCard(QFrame):
         lw, lh = EDGE_LIPS.get(style, EDGE_LIPS["edge"])
         if style == "edge":
             tw = text_width(ui_font(EDGE_LIP_TIME_FONT, True), fmt_clock(self._edge["elapsed"]))
+            short = self._lip_short()
+            if short:
+                tw += 8 + text_width(ui_font(11), short)
             lw = max(lw, math.ceil(14 + 6 + 6 + tw + 14))
         return float(lw), float(lh)
+
+    def _lip_short(self):
+        """普段のふちの数字の横に出す「数えた 18分」（記録中だけ）"""
+        return self._counting["short"] if self._running else ""
+
+    def _dot_color(self):
+        """記録中で数えていないときはオレンジ、記録中は緑、止まっている間は灰色"""
+        return WARN if (self._running and self._counting["warn"]) else self._state_color()
 
     def _state_color(self):
         """記録中は緑、止まっている間は灰色"""
@@ -179,7 +199,7 @@ class FaceCard(QFrame):
         p.drawRoundedRect(QRectF(bx0, by - th / 2, bx1 - bx0, th), th / 2, th / 2)
         fw = (bx1 - bx0) * frac
         if fw > 0.5:
-            p.setBrush(self._state_color())
+            p.setBrush(self._dot_color())
             p.drawRoundedRect(QRectF(bx0, by - th / 2, max(th, fw), th), th / 2, th / 2)
 
         # 時間つき：普段のふちに「● 25:36」。開き始めたらすぐ消す（板の大きな数字に引き継ぐ）
@@ -188,12 +208,18 @@ class FaceCard(QFrame):
             if a > 0:
                 f = ui_font(EDGE_LIP_TIME_FONT, True)
                 text = fmt_clock(e["elapsed"])
-                gx = cx - (6 + 6 + text_width(f, text)) / 2
+                short = self._lip_short()
+                fs = ui_font(11)
+                extra = 8 + text_width(fs, short) if short else 0
+                gx = cx - (6 + 6 + text_width(f, text) + extra) / 2
                 ty = (ph - 6.0) / 2 + 1.0    # 下の線の上の残りの中央
                 p.setPen(Qt.NoPen)
-                p.setBrush(alpha(self._state_color(), a))
+                p.setBrush(alpha(self._dot_color(), a))
                 p.drawEllipse(QRectF(gx, ty - 3, 6, 6))
-                draw_text(p, gx + 12, ty, text, f, alpha(TEXT, a))
+                tw = draw_text(p, gx + 12, ty, text, f, alpha(TEXT, a))
+                if short:   # 「数えた 18分」（数えていないときはオレンジ）
+                    draw_text(p, gx + 12 + tw + 8, ty, short, fs,
+                              alpha(WARN if self._counting["warn"] else TEXT_SUB, a))
 
         if e["content"] <= 0.0 or tc <= 0.55:
             return
@@ -219,26 +245,31 @@ class FaceCard(QFrame):
         if a > 0:
             y = lay["row1"] + (1 - a) * 4
             p.setPen(Qt.NoPen)
-            p.setBrush(alpha(self._state_color(), a))
+            p.setBrush(alpha(self._dot_color(), a))
             p.drawEllipse(QRectF(left + 16, y - 3, 6, 6))
             r = lay["restore"]
             if e["hot"] == "restore":
                 p.setBrush(alpha(QColor(255, 255, 255, 26), a))
                 p.drawRoundedRect(r.translated(0, (1 - a) * 4), 11, 11)
             draw_text(p, r.left() + 8, y, "元の大きさ", ui_font(12), alpha(ACTION_BLUE, a))
-            draw_text(p, left + 28, y, e["task"] or "あとで決める", ui_font(13, True), alpha(TEXT, a),
-                      max_w=r.left() - (left + 28) - 8)
+            warn = self._counting["warn"] if self._running else ""
+            if warn:   # 数えていないとき：タスク名の代わりに理由（例「席にいない・12分前から数えていません」）
+                draw_text(p, left + 28, y, warn, ui_font(12, True), alpha(WARN, a), max_w=r.left() - (left + 28) - 8)
+            else:
+                draw_text(p, left + 28, y, e["task"] or "あとで決める", ui_font(13, True), alpha(TEXT, a),
+                          max_w=r.left() - (left + 28) - 8)
         # 2行目：大きな経過時間＋始めた時刻
         a = row_alpha(1)
         if a > 0:
             y = lay["row2"] + (1 - a) * 4
             sr = lay["stop"]
             tw = draw_text(p, left + 15, y, fmt_clock(e["elapsed"]), ui_font(28, True), alpha(TEXT, a))
-            since = f"{e['since']} から" if e["since"] else ""
+            since = self._lip_short() or (f"{e['since']} から" if e["since"] else "")   # 「数えた 18分」を優先
             f_since = ui_font(12)
             if since and left + 15 + tw + 8 + text_width(f_since, since) <= sr.left() - 8:
                 # 入りきらないとき（1時間を超えた等）は途中で切らずに出さない
-                draw_text(p, left + 15 + tw + 8, y + 5, since, f_since, alpha(TEXT_SUB, a))
+                counted_warn = bool(self._lip_short()) and bool(self._counting["warn"])
+                draw_text(p, left + 15 + tw + 8, y + 5, since, f_since, alpha(WARN if counted_warn else TEXT_SUB, a))
         # 3つ目：「終了して記録」（少し遅れて出る）
         a = row_alpha(2)
         if a > 0:
@@ -352,10 +383,23 @@ class FaceCard(QFrame):
         return 12 + draw_text(p, x + 12, cy, warn or text, ui_font(12), alpha(WARN if warn else TEXT_SUB, a),
                               max_w=max_w)
 
+    @staticmethod
+    def _face_counted(p, info, x, cy, a, max_w):
+        """経過時間の右に2行：「計測 25分」「数えた 18分」（数えていないときは2行目がオレンジ）"""
+        counted = info.get("counted")
+        if not counted or a <= 0 or max_w < 40:
+            return
+        draw_text(p, x, cy - 9, f"計測 {counted[0]}分", ui_font(12), alpha(TEXT_SUB, a), max_w=max_w)
+        draw_text(p, x, cy + 9, f"数えた {counted[1]}分", ui_font(12, True),
+                  alpha(WARN if info.get("warn") else TEXT, a), max_w=max_w)
+
     def _face_sheet(self, p, info, L, run, ci):
         bw = L["W"]
         x, cy, px0, px1 = L["time"]
-        self._face_time(p, info, x, cy, px0, px1, run, ci)
+        tw = self._face_time(p, info, x, cy, px0, px1, run, ci)
+        if run > 0.001:
+            cx0 = x + tw + 12
+            self._face_counted(p, info, cx0, cy, fade_pair(run)[1] * ci, L["btn"].left() - 8 - cx0)
         # 進み具合の線（記録中だけ。習慣なら時間帯の長さまで、ほかは 1時間で端まで）
         bx0, bx1, by = L["bar"]
         if run > 0.001:
@@ -375,11 +419,12 @@ class FaceCard(QFrame):
         if a_run > 0:
             a = a_run * ci
             fy2 = fy + 6 * (1 - run)
-            goal_text = self._face_goal_text(info)
             warn = info.get("warn") or ""
-            self._face_dot_label(p, 16, fy2, self._run_label(info), a, warn,
-                                 max_w=bw - 32 - 12 - text_width(f12, goal_text) - 12)
-            draw_text(p, bw - 16, fy2, goal_text, f12, alpha(TEXT_SUB, a), right=True)
+            goal_text = "" if warn else self._face_goal_text(info)   # 数えていないときは理由を全部の幅で出す
+            gw = text_width(f12, goal_text) + 12 if goal_text else 0
+            self._face_dot_label(p, 16, fy2, self._run_label(info), a, warn, max_w=bw - 32 - 12 - gw)
+            if goal_text:
+                draw_text(p, bw - 16, fy2, goal_text, f12, alpha(TEXT_SUB, a), right=True)
 
     def _face_strip(self, p, info, L, run, ci):
         x, cy, px0, px1 = L["time"]
@@ -413,8 +458,13 @@ class FaceCard(QFrame):
         if a_run > 0:
             a = a_run * ci
             self._face_dot_label(p, 14, cap, self._run_label(info), a, info.get("warn") or "", max_w=L["W"] - 40)
-            draw_text(p, 14, ring.center().y(), self._face_goal_text(info, short=True), f12,
-                      alpha(TEXT_SUB, a), max_w=ring.left() - 20)
+            counted = info.get("counted")
+            if counted:   # 輪の左：「数えた 18分」（数えていないときはオレンジ）
+                draw_text(p, 14, ring.center().y(), f"数えた {counted[1]}分", ui_font(12, True),
+                          alpha(WARN if info.get("warn") else TEXT_SUB, a), max_w=ring.left() - 20)
+            else:
+                draw_text(p, 14, ring.center().y(), self._face_goal_text(info, short=True), f12,
+                          alpha(TEXT_SUB, a), max_w=ring.left() - 20)
         # ボタンを囲む輪：進み具合（記録中は緑で 12時から時計回り）
         p.setPen(make_pen(alpha(TRACK, ci), 4.0))
         p.setBrush(Qt.NoBrush)

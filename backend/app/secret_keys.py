@@ -7,7 +7,10 @@
 publish.py は本体を起動せずにこのファイルだけを読む（FastAPI などを import しない）ので、ここでは何も import しない。
 """
 
-SECRET_SETTING_KEYS = ("gas_token", "money_api_key", "mail_app_password", "notion_token")
+# Apps Script の PC の合言葉の入れ替えの途中の新しい値（{"value", "at"}。gcal_sync.rotate_token が書く。2026-12-03）
+GAS_TOKEN_PENDING_KEY = "gas_token_pending"
+
+SECRET_SETTING_KEYS = ("gas_token", "money_api_key", "mail_app_password", "notion_token", GAS_TOKEN_PENDING_KEY)
 
 PRIVATE_SETTING_KEYS = SECRET_SETTING_KEYS + ("gas_url", "mail_user", "notion_tasks_ds", "notion_events_ds",
                                              "remote_host", "remote_allowed_login")   # Tailscale の PC の名前・アカウント

@@ -201,29 +201,59 @@ def backend_alive(port: int | None = None, timeout: float = 2) -> bool:
         return False
 
 
-# ======================= アプリのタブが開いているか（2026-11-19） =======================
+# ======================= アプリのタブが開いているか（2026-11-19。2026-12-04 番号・本体の再起動をまたぐ） =======================
 # 起動役がブラウザでアプリを開く前に確かめる。タブがもう開いていれば新しく開かず、そのタブに「最新にして」と頼む
 # （PC の起動のときに、見守りの launcher auto と start_all.bat の両方がタブを開いて2枚になっていたため）。
 # タブは20秒ごとに本体へ知らせる（backend/app/tab_api.py）。裏のタブはブラウザが1分に1回ほどに間引くので2分半まで待つ
 TAB_ALIVE_SEC = 150
 # 本体を起動したばかりのときは、ブラウザが前回のタブを復元して知らせてくるまで、本体の起動からこの秒数まで待つ
 TAB_WAIT_SEC = 25
+# 本体を起動し直したばかりで、前の本体がこの PC の起動のあとにタブの知らせを受けていたとき（タブは開いたままのはず）は、
+# そのタブが読み直して知らせてくるまでこの秒数まで待つ（裏のタブはブラウザが1分に1回ほどに間引く）
+TAB_RESTART_WAIT_SEC = 75
 
 
-def app_tab_open(wait_sec: float = TAB_WAIT_SEC, sleep=time.sleep) -> bool:
-    """アプリのタブが開いている（最近、本体に知らせが来た）か。本体に聞けないときは False（今までどおり開く）"""
-    for _ in range(int(wait_sec) + 5):   # 念のための上限（本体の時計がおかしくても待ち続けない）
+def _tab_usable(st: dict, port: int) -> bool:
+    """今の本体に届いた知らせが新しく、今の画面の番号のタブか（番号を送らない前の版のタブは番号を問わない）。
+    前の本体が受けた知らせ（before_start）では「開いている」としない（本体を止めている間に閉じたかもしれない）。
+    それは待つ長さを延ばすためだけに使う（_tab_wait_sec）"""
+    age = st.get("age_sec")
+    tab_port = st.get("port")
+    return (not st.get("before_start") and isinstance(age, (int, float)) and age <= TAB_ALIVE_SEC
+            and (not isinstance(tab_port, int) or tab_port == port))
+
+
+def _tab_wait_sec(st: dict, wait_sec: float, now_boot: float | None) -> float:
+    """待つ長さ：前の本体がこの PC の起動のあと、今の番号のタブから知らせを受けていたなら TAB_RESTART_WAIT_SEC まで延ばす"""
+    seen = st.get("seen_wall")
+    if (st.get("before_start") and isinstance(seen, (int, float)) and now_boot is not None and seen >= now_boot
+            and st.get("port") in (None, frontend_port())):
+        return max(wait_sec, TAB_RESTART_WAIT_SEC)
+    return wait_sec
+
+
+def app_tab_open(wait_sec: float = TAB_WAIT_SEC, sleep=time.sleep, restart_wait: bool = True) -> bool:
+    """アプリのタブが開いている（最近、今の画面の番号のタブから本体に知らせが来た）か。本体に聞けないときは False（今までどおり開く）。
+    画面の番号が変わった（5173 → 5174 など）なら、古い番号のタブではつながらないので開く側（False）。
+    restart_wait=False：本体の再起動の直後でも待つ長さを延ばさない（開く直前の確かめ直し）"""
+    port = frontend_port()
+    now_boot = boot_time()
+    limit = None
+    tries = 0
+    while limit is None or tries < int(limit) + 5:   # 念のための上限（本体の時計がおかしくても待ち続けない）
+        tries += 1
         try:
             st = api_get("/api/tab/status", timeout=3)
         except (ApiError, OSError, ValueError):
             return False
         if not isinstance(st, dict):
             return False
-        age = st.get("age_sec")
-        if isinstance(age, (int, float)) and age <= TAB_ALIVE_SEC:
+        if _tab_usable(st, port):
             return True
+        if limit is None:
+            limit = _tab_wait_sec(st, wait_sec, now_boot) if restart_wait else wait_sec
         uptime = st.get("uptime_sec")
-        if not isinstance(uptime, (int, float)) or uptime >= wait_sec:
+        if not isinstance(uptime, (int, float)) or uptime >= limit:
             return False
         sleep(1)
     return False
@@ -292,28 +322,16 @@ def _info(p):
         return None
 
 
-# 【移行のため・あとで外す】2026-11 のフォルダの整理で、常駐用の .py をアプリのフォルダの直下から desktop/ へ移した。
-# 取り込んだ直後は、古い場所（C:\Life_app\blocker.py など）で起動したプロセスがまだ動いている。
-# restart_all.bat（launcher restart）・stop_all.bat（stop_guard）がそれも同じワーカーとして見つけて止められるように、
-# 古い場所も「Life_app のプロセス」として見分ける。古い場所で動くプロセスが無くなったら（PC を一度再起動したあとなど）、
-# この定数を () にしてよい（古い場所の判定はここ1か所だけ）
-LEGACY_SCRIPT_DIRS = (ROOT,)
-
-
-def _script_dirs() -> tuple:
-    """常駐用の .py を探す場所（今の desktop/ と、移行のための古い場所）"""
-    return (DESKTOP_DIR,) + tuple(LEGACY_SCRIPT_DIRS)
-
-
 def _is_script(cl: str, cwd: str, script: str) -> bool:
     """コマンドラインが desktop/ のその .py を動かしているか（"blocker.py" を site_blocker.py と取り違えない）。
-    移行のため、古い場所（LEGACY_SCRIPT_DIRS）で動いているものも同じものとして数える"""
-    dirs = _script_dirs()
-    if any(str(d / script).lower() in cl for d in dirs):
+    2026-11 のフォルダの整理の前の場所（アプリのフォルダの直下）で動くプロセスは、PC の再起動の後 0 になったので数えない"""
+    s = script.lower()
+    if str(DESKTOP_DIR / script).lower() in cl:
         return True
-    # 相対パスで起動されたもの（作業フォルダがその場所）
-    return (cwd in {str(d).lower() for d in dirs}
-            and (f" {script.lower()}" in cl or f"\\{script.lower()}" in cl))
+    # 相対パスで起動されたもの（作業フォルダが desktop/ なら "blocker.py"、アプリのフォルダなら "desktop\blocker.py"）
+    if cwd == str(DESKTOP_DIR).lower():
+        return f" {s}" in cl or f"\\{s}" in cl
+    return cwd == str(ROOT).lower() and f"{DESKTOP_DIR.name.lower()}\\{s}" in cl
 
 
 def _is_backend(cl: str, cwd: str) -> bool:
@@ -566,6 +584,20 @@ def acquire_lock(name: str, wait_sec: float = 120):
                 f.close()
                 return None
             time.sleep(1)
+
+
+def release_lock(f) -> None:
+    """acquire_lock で押さえたロックを外してファイルを閉じる（プロセスの途中で外したいとき。外せなくても止まらない）"""
+    import msvcrt
+    try:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        f.close()
+    except (AttributeError, OSError):
+        pass
 
 
 # ======================= スマホから使う（Tailscale Serve。docs/PHONE.md） =======================

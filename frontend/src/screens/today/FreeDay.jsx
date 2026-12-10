@@ -57,8 +57,8 @@ function DayColumn({ m, isToday, nowMin, H }) {
         {m.busy.map((b) => {
           const hgt = y(b.e) - y(b.s)
           return (
-            <div key={`${b.it.kind}:${b.it.id ?? b.it.title}:${b.s}`} className={'fdv-blk' + (isToday && b.e <= nowMin ? ' past' : '') + (b.it.kind === 'notion' ? ' is-notion' : '')}
-                 title={`${b.it.kind === 'notion' ? `[${b.it.label}] ` : ''}${b.it.title} ${b.it.start}〜${b.it.end}`}
+            <div key={`${b.it.kind}:${b.it.id ?? b.it.title}:${b.s}`} className={'fdv-blk' + (isToday && b.e <= nowMin ? ' past' : '') + (b.it.kind === 'sheet' ? ' is-sheet' : '')}
+                 title={`${b.it.kind === 'sheet' ? `[${b.it.label}] ` : ''}${b.it.title} ${b.it.start}〜${b.it.end}`}
                  style={{ top: y(b.s), height: Math.max(3, hgt), left: `${(b.lane / b.lanes) * 100}%`, width: `${100 / b.lanes}%`,
                           '--c': colorOf(b.it), '--ct': textColorOf(b.it) }}>
               {hgt >= INSIDE_MIN && <span><em>{b.it.start}</em>{b.it.title}</span>}
@@ -72,7 +72,7 @@ function DayColumn({ m, isToday, nowMin, H }) {
         {side.map((l) => l.gap ? (
           <span key={l.key} className="fdv-sl gap" style={{ top: l.top }}>空き {fmtMinJa(l.gap.e - l.gap.s)}<em>{fmtHM(l.gap.s)}–{fmtHM(l.gap.e)}</em></span>
         ) : (
-          <span key={l.key} className={'fdv-sl' + (l.b.it.kind === 'notion' ? ' is-notion' : '')} style={{ top: l.top, '--c': colorOf(l.b.it) }}>
+          <span key={l.key} className={'fdv-sl' + (l.b.it.kind === 'sheet' ? ' is-sheet' : '')} style={{ top: l.top, '--c': colorOf(l.b.it) }}>
             <i /><em>{l.b.it.start}</em>{l.b.it.title}
           </span>
         ))}
@@ -118,14 +118,14 @@ export default function FreeDay({ ctx, wide, allRef, onAll }) {
       </div>
       <aside className="fdy2-side">
         {hero}
-        {allday.length > 0 && <div className="fdy-allday">{allday.map((it) => <Capsule key={`${it.kind}:${it.id ?? it.title}`} tone={it.kind === 'notion' ? 'is-notion' : ''}>{it.title}</Capsule>)}</div>}
+        {allday.length > 0 && <div className="fdy-allday">{allday.map((it) => <Capsule key={`${it.kind}:${it.id ?? it.title}`} tone={it.kind === 'sheet' ? 'is-sheet' : ''}>{it.title}</Capsule>)}</div>}
         <div className="fdy2-legend" aria-label="色の見方">
           <span><i style={{ background: KIND_COLOR.fixed }} />時間割</span>
           <span><i style={{ background: KIND_COLOR.event }} />予定</span>
           <span><i style={{ background: KIND_COLOR.habit }} />習慣</span>
           <span><i style={{ background: KIND_COLOR.rec }} />記録</span>
           <span><i className="free" />空き</span>
-          {items.some((it) => it.kind === 'notion') && <span className="fdy2-legend-notion"><i className="notion" style={{ background: KIND_COLOR.notion }} />Notion</span>}
+          {items.some((it) => it.kind === 'sheet') && <span className="fdy2-legend-sheet"><i className="sheet" style={{ background: KIND_COLOR.sheet }} />シート</span>}
         </div>
         <section className="fdy2-sec" aria-label="空き時間">
           {/* 空き時間の一覧はふだんたたむ（押すとばねで開く） */}
@@ -151,7 +151,7 @@ export default function FreeDay({ ctx, wide, allRef, onAll }) {
           {upcoming.length === 0 && <Note>{isToday ? 'このあとの予定はありません。' : '予定はありません。'}</Note>}
           <ul className="fdy2-list">
             {upcoming.map((it, i) => (
-              <li key={`${it.kind}-${it.id ?? i}`} className={it.kind === 'notion' ? 'is-notion' : undefined} style={{ '--c': colorOf(it) }}>
+              <li key={`${it.kind}-${it.id ?? i}`} className={it.kind === 'sheet' ? 'is-sheet' : undefined} style={{ '--c': colorOf(it) }}>
                 <span className="sft-num">{it.start}–{it.end}</span><b className="t">{it.title}</b>
               </li>
             ))}

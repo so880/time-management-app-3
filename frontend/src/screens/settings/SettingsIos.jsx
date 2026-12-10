@@ -6,9 +6,9 @@ import * as api from '../../api.js'
 import BgmPlayer from '../../components/BgmPlayer.jsx'
 import { downloadBlob } from '../../lib/download.js'
 import { errorText, runAction } from '../../lib/useAsyncAction.js'
-import NotionSection from './NotionSection.jsx'
 import RemoteSection from './RemoteSection.jsx'
 import AutoTimerSection from './AutoTimerSection.jsx'
+import UxLogSection from './UxLogSection.jsx'
 import { confirmDialog } from '../../lib/confirm.js'
 
 const LOG_COLUMNS = ['日付', 'カテゴリ', '内容', 'BGM', '経過時間(分)',
@@ -26,10 +26,10 @@ export function toCsv(logs) {
 }
 
 // iOS設定アプリの1行（アイコン角丸タイル＋ラベル＋開閉シェブロン）。タイルの下地は CSS（.sft-sub .r-icon）
-function Row({ icon, label, children, right }) {
+function Row({ icon, label, children, right, ux }) {
   return (
     <details className="ios-row-details">
-      <summary className="ios-row">
+      <summary className="ios-row" data-ux={ux}>
         <span className="r-icon">{icon}</span>
         <span className="r-label">{label}</span>
         {right != null && <span className="r-right">{right}</span>}
@@ -81,7 +81,7 @@ function SettingsIos({ settings, logs, onSettingsChange, onStateChange, onLogsCh
     <div>
 
       <div className="ios-list">
-        <Row icon="🎧" label="環境音（YouTube）">
+        <Row ux="settings.sound" icon="🎧" label="環境音（YouTube）">
           <BgmPlayer cafeId={settings.snd_cafe_url} chatId={settings.snd_chat_url}
                      relaxId={settings.snd_relax_url} />
           <div className="caption" style={{ margin: '8px 0 4px' }}>ボタンのURL/IDを変更：</div>
@@ -99,7 +99,7 @@ function SettingsIos({ settings, logs, onSettingsChange, onStateChange, onLogsCh
           }, '環境音のURLを保存しました ✅')}>💾 保存</button>
         </Row>
 
-        <Row icon="🖼️" label="背景" right={bgMode}>
+        <Row ux="settings.bg" icon="🖼️" label="背景" right={bgMode}>
           {['カフェ画像', '黒画面', 'アップロード画像'].map((mode) => (
             <label key={mode} className={'option-label' + (bgMode === mode ? ' selected' : '')}
                    style={{ padding: '12px 14px', fontSize: '1rem' }}>
@@ -144,19 +144,20 @@ function SettingsIos({ settings, logs, onSettingsChange, onStateChange, onLogsCh
           </select>
         </div>
 
-        <Row icon="N" label="Notion 連携" right={settings.secrets_set?.notion_token ? '設定済み' : '未設定'}>
-          <NotionSection showToast={showToast} />
-        </Row>
-
-        <Row icon="⏱" label="自動のタイマー" right={settings.autotimer_enabled === false ? 'オフ' : 'オン'}>
+        {/* Notion 連携の設定は出さない（取り込みは 2026-12-03 に止めた。保存済みの値とデータは残す。NotionSection.jsx） */}
+        <Row ux="settings.autotimer" icon="⏱" label="自動のタイマー" right={settings.autotimer_enabled === false ? 'オフ' : 'オン'}>
           <AutoTimerSection showToast={showToast} />
         </Row>
 
-        <Row icon="📱" label="スマホから使う（Tailscale）" right={settings.remote_enabled ? 'オン' : 'オフ'}>
+        <Row ux="settings.remote" icon="📱" label="スマホから使う（Tailscale）" right={settings.remote_enabled ? 'オン' : 'オフ'}>
           <RemoteSection showToast={showToast} />
         </Row>
 
-        <Row icon="📁" label="履歴" right={`${logs.length}件`}>
+        <Row ux="settings.uxlog" icon="👆" label="操作の記録（UX ログ）" right={settings.uxlog_enabled === true ? 'オン' : 'オフ'}>
+          <UxLogSection showToast={showToast} onSettingsChange={onSettingsChange} />
+        </Row>
+
+        <Row ux="settings.history" icon="📁" label="履歴" right={`${logs.length}件`}>
           <div className="caption u-mb6">
             ふりかえり・中断などの全記録（{logs.length}件）をCSVで保存できます。
           </div>

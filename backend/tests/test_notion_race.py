@@ -125,7 +125,7 @@ def test_sync_and_writeback_threads(db, monkeypatch):
         s = _other(db)
         try:
             notion_sync.sync_once(s)
-        except Exception as e:   # noqa: BLE001（テストで中身を確かめる）
+        except Exception as e:   # noqa: BLE001 （テストで中身を確かめる）
             errors.append(e)
         finally:
             s.close()

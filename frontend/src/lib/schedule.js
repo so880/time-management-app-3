@@ -20,9 +20,10 @@ export function itemSpans(it) {
 }
 
 // ---- /api/life/day の 1 日分 → 時刻順の 1 本の一覧 ----
-// kind：schedule（時間割）/ event（単発の予定）/ google / notion / entry（手入力の実績）/ study（勉強アプリの記録）
-// label：画面に出す種類の名前。Google・Notion の終日は start=''・end='終日'
-// Notion の予定の種類（Notion 側の「種類」）は notionKind に残す（kind は上の種類に使うため）
+// kind：schedule（時間割）/ event（単発の予定）/ google / sheet（シートの予定・締切）/ entry（手入力の実績）/ study（勉強アプリの記録）
+// label：画面に出す種類の名前。Google・シートの終日は start=''・end='終日'
+// シートの種類（予定タブの行＝event／やることの締切＝due）は sheetKind に残す（kind は上の種類に使うため）
+// シートの締切は時刻があっても「時間帯」ではない（end を空にする：予定の時間・空き時間の計算に入れない）
 export function normalizeDayItems(day) {
   const items = []
   for (const b of day?.schedule ?? []) items.push({ ...b, kind: 'schedule', label: '時間割' })
@@ -34,12 +35,14 @@ export function normalizeDayItems(day) {
       category: 'Google', start: g.allday ? '' : g.start, end: g.allday ? '終日' : g.end,
     })
   }
-  // Notion の予定・作業予定（読み取り専用。Google と同じ名前で時間が重なるものは本体が除いている）。空き時間の計算では予定として扱う
-  for (const n of day?.notion ?? []) {
-    const work = n.origin === 'work'
+  // シート（Google スプレッドシート）の予定タブの行とやることの締切（読み取り専用。2026-12-03）。
+  // シートから写した Google の予定は本体が除いている（二重にしない）。予定タブの行は空き時間の計算で予定として扱う
+  for (const [i, s] of (day?.sheet ?? []).entries()) {
+    const due = s.kind === 'due'
     items.push({
-      ...n, kind: 'notion', notionKind: n.kind, label: work ? 'Notion・作業予定' : 'Notion',
-      category: work ? '作業予定' : (n.kind || '予定'), start: n.allday ? '' : n.start, end: n.allday ? '終日' : n.end,
+      ...s, id: 'sh' + (s.id || i) + (due ? 'd' : ''), sheetId: s.id, kind: 'sheet', sheetKind: s.kind,
+      label: due ? 'シート・締切' : 'シート', category: due ? '締切' : (s.category || '予定'),
+      start: s.allday ? '' : s.start, end: s.allday ? '終日' : due ? '' : s.end,
     })
   }
   for (const en of day?.entries ?? []) items.push({ ...en, kind: 'entry', label: '実績' })

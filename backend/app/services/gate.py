@@ -37,6 +37,10 @@ def _calendar_exemptions(db: Session, day: str) -> list[dict]:
         title = str(ev.get("title") or "")
         if not policy.is_exempt_kind(title) or ev.get("allday"):
             continue
+        # シート（スマホ・チャットの Claude も書き換えられる）から写した予定（印つき）は特例にしない
+        # （2026-12-03 依頼者の決定 3。シートの書き換えから制限の解除につながる道をなくす。外れる時間は増えない）
+        if ev.get("sheetId"):
+            continue
         # 繰り返しの予定（1回作れば毎日解除になる）と、他人からの招待は対象外。
         # 分からないもの（Apps Script が古い・列の追加前のデータ）も対象外（2026-11-07 依頼者の承認）
         if ev.get("recurring") is not False or ev.get("ownedByMe") is not True:

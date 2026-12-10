@@ -159,7 +159,7 @@ export default function PeekSwitcher({ items, value, onChange, itemWidth = 120, 
          onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onKeyDown={onKey}>
       <div ref={trackRef} className="hd-peek-track" style={{ width: items.length * itemWidth }}>
         {items.map((it, i) => (
-          <button key={it.id} ref={(el) => { itemRefs.current[i] = el }} type="button" role="tab"
+          <button key={it.id} ref={(el) => { itemRefs.current[i] = el }} type="button" role="tab" data-ux={`peek.${it.id}`}
                   className={'hd-peek-item' + (i === idx ? ' on' : '')} style={{ width: itemWidth, left: i * itemWidth }}
                   aria-selected={i === idx} tabIndex={i === idx ? 0 : -1}
                   onClick={(e) => { if (suppressNext.current) { e.preventDefault(); return } commit(i); if (i === idx) it.onReselect?.() }}>

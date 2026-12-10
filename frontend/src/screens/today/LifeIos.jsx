@@ -2,16 +2,17 @@
 // - 日付を前後に移動しながら、その日の予定・記録・まとめを見る
 // - 単発の予定・手入力の実績を登録できる（時間割は その他 › 時間割＝ScheduleEditor.jsx）
 // - 勉強アプリの記録（ルーレット・集中モード・小窓）は自動でここに合流する
-// カレンダータブ・ルーレット項目・時間割の画面はそれぞれのファイル（CalendarTab / RoulettePage / ScheduleEditor）
+// カレンダータブ・ルーレット項目・時間割の画面はそれぞれのファイル（CalendarMonth / RoulettePage / ScheduleEditor）
 // 見せる部品へ渡す ctx は useMemo でまとめ、中身が変わったときだけ新しくする
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as api from '../../api.js'
 import { useNow } from '../../lib/useNow.js'
 import { addDays, daysBetween, parseYmd, ymd } from '../../lib/format.js'
 import { normalizeDayItems } from '../../lib/schedule.js'
-import { errorText } from '../../lib/useAsyncAction.js'
+import { runAction } from '../../lib/useAsyncAction.js'
 import { useLatestRequest } from '../../lib/useLatestRequest.js'
 import { useToday } from '../../lib/useToday.js'
+import { useTabKeys } from '../../lib/useTabKeys.js'
 import WeekReport from './WeekReport.jsx'
 import LifeSoft from './LifeSoft.jsx'
 import { dayModel } from './dayModel.js'
@@ -21,24 +22,14 @@ function LifeIos({ settings, onSettingsChange, showToast, resetTick, jumpDate, j
   const today = useToday()
   const [offset, setOffset] = useState(0)  // 0=今日, -1=昨日 ...
   const [day, setDay] = useState(null)
-  const [presence, setPresence] = useState(null) // 📷 その日の在席（F22。オフなら enabled=false）
+  const [presence, setPresence] = useState(null) // 📷 その日の在席（オフなら enabled=false）
   const [adding, setAdding] = useState(null) // 'entry' | 'event' | null
   const [page, setPage] = useState('main')   // 'main' | 'week'
   // 最初は「予定」（一覧＋空き時間）を出す（依頼者の決定）
   const [view, setView] = useState('list') // 'list'（予定） | 'record'（記録） | 'summary'（まとめ）
   const [filterCat, setFilterCat] = useState('all') // 📋一覧のカテゴリ絞り込み
 
-  // ⌨️ キーボード操作（ライフタブ表示中のみ）：←→=前日/翌日・T=今日へ
-  useEffect(() => {
-    const h = (e) => {
-      if (e.detail?.tab !== 'life') return
-      if (e.detail.key === 'ArrowLeft') setOffset((o) => o - 1)
-      if (e.detail.key === 'ArrowRight') setOffset((o) => o + 1)
-      if (e.detail.key === 't' || e.detail.key === 'T') setOffset(0)
-    }
-    window.addEventListener('fc-key', h)
-    return () => window.removeEventListener('fc-key', h)
-  }, [])
+  useTabKeys('life', setOffset)   // ⌨️ ←→＝前日／翌日・T＝今日へ（今日のタブを表示中だけ）
 
   const d = useMemo(() => addDays(parseYmd(today), offset), [today, offset])
   const date = ymd(d)
@@ -96,21 +87,18 @@ function LifeIos({ settings, onSettingsChange, showToast, resetTick, jumpDate, j
       : '追加しました ✅')
   }, [date, reload, showToast])
   // 大学の授業（時間割由来）はその日だけの休講にできる
-  const toggleCancel = useCallback(async (it) => {
-    try {
-      await api.toggleCancellation(date, it.id)
-      reload()
-    } catch (err) { showToast(errorText(err)) }
-  }, [date, reload, showToast])
+  const toggleCancel = useCallback((it) => runAction(showToast, async () => {
+    await api.toggleCancellation(date, it.id)
+    reload()
+  }), [date, reload, showToast])
   const deleteItem = useCallback(async (it) => {
     // 削除は必ず確認（誤タップ対策。アプリ全体で統一）
     if (!await confirmDialog(`「${it.title}」を削除しますか？`)) return
-    try {
+    await runAction(showToast, async () => {
       if (it.kind === 'event') await api.deleteLifeEvent(it.id)
       else await api.deleteLifeEntry(it.id)
       reload()
-      showToast('削除しました 🗑')
-    } catch (err) { showToast(errorText(err)) }
+    }, '削除しました 🗑')
   }, [reload, showToast])
 
   // 見せ方は LifeSoft.jsx。データと操作は上のものをそのまま渡す

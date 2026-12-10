@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { countsText, faceBoxes, guideBox, habitCountText, minutesLeft, mmss, statusTone } from '../lib/presence.js'
+import { calibNextText, countsText, faceBoxes, guideBox, habitCountText, minutesLeft, statusTone } from '../lib/presence.js'
+import { fmtMSShort } from '../lib/format.js'
 
 describe('faceBoxes', () => {
   it('converts ratios to percent and mirrors horizontally', () => {
@@ -52,11 +53,22 @@ describe('texts', () => {
       .toBe('席にいた時間 25／60分（計測 40分）・今日あと35分（席にいた時間）')
     expect(habitCountText({ counted_minutes: 60, measured_minutes: 60, need_minutes: 60 })).toBe('席にいた時間 60／60分（計測 60分）')
   })
-  it('minutesLeft and mmss', () => {
+  it('minutesLeft and fmtMSShort', () => {
     expect(minutesLeft(30, 12)).toBe(18)
     expect(minutesLeft(30, 40)).toBe(0)
     expect(minutesLeft(null, 1)).toBeNull()
-    expect(mmss(125)).toBe('2:05')
-    expect(mmss(-3)).toBe('0:00')
+    expect(fmtMSShort(125)).toBe('2:05')
+    expect(fmtMSShort(-3)).toBe('0:00')
+  })
+})
+
+describe('calibNextText', () => {
+  const phases = [{ name: 'sit', guide: '座る案内' }, { name: 'leave', guide: '席を離れてください' }]
+  it('names the next phase and what to do', () => {
+    expect(calibNextText(phases, 0, { leave: '席を離れる' })).toBe('次：席を離れる（席を離れてください）')
+  })
+  it('tells to come back after the last phase', () => {
+    expect(calibNextText(phases, 1)).toBe('次：終わり（カバーを開けて、席に戻る）')
+    expect(calibNextText(null, 0)).toBe('次：終わり（カバーを開けて、席に戻る）')
   })
 })

@@ -43,55 +43,156 @@ def roulette_stage(days_left: int | None, deadline_days: int = ROULETTE_DEADLINE
     return 1 if days_left is not None and days_left <= deadline_days else 2
 
 
-def get_pool(settings: dict, mock_exam_done: bool, must: list | None = None,
-             items: list | None = None) -> list:
-    """勉強の抽選プール。
+MOCK_EXAM_TITLE = "TOEIC模擬試験(2時間)"
+EMPTY_POOL_TITLE = "（勉強項目がありません・編集モードで追加/有効化してください）"
 
-    0) 今日の必須（todo_items kind=must）に未完了があればそこからのみ（従来どおり）
-    1) 無ければ、ルーレット項目（assignments：未完了・有効）のうち「締め切り」の段階（roulette_stage＝1。
-       期限切れ〜7日後）だけから抽選する（2026-11-08 依頼者の決定）
-    2) 締め切りの項目が無ければ「長期」の段階（期限が8日以上先・期限なし）＋（未実施なら）TOEIC模擬試験
-    段階の中の重みは従来どおり item_weight（重点×3・期限が近いほど×2〜3）。
-    must / items は呼び出し側（focus_api）が DB から渡す。
-    items は [(title, focus), ...] か [(title, focus, days_left), ...]（days_left＝期限まであと何日。None＝期限なし）。
+# ルーレット（ホームの「次の1つ」）の段（2026-12-07 依頼者の決定 3・4）。前の段に1つでもあれば、その段からだけ出す
+STAGE_MUST = 1        # ① 今日の必須の未完了
+STAGE_TODAY = 2       # ② シートの1段目（締め切りが近いもの・今日やる分）
+STAGE_WEEK = 3        # ③ シートの2段目と、ルーレット項目で期限が7日以内（期限切れを含む）
+STAGE_LATER = 4       # ④ シートの3段目で締め切りのあるものと、ルーレット項目で期限が8日以上先
+STAGE_NO_DUE = 5      # ⑤ 締め切りのないもの（シート・ルーレット項目・TOEIC模擬試験）。ほかが全部ないときだけ
+STAGE_LABEL = {STAGE_MUST: "今日の必須", STAGE_TODAY: "締め切りが近いもの", STAGE_WEEK: "今週（7日以内）",
+               STAGE_LATER: "先のもの", STAGE_NO_DUE: "締め切りなし"}
+SHEET_URGENT_REASONS = ("締切が今日", "期限切れ")   # シートの1段目の理由のうち「終わった／終わっていない」の2択のもの
+
+
+def sheet_today_weight(reasons: list | None, today_min) -> int:
+    """シートの1段目の重み：期限切れ・締め切りが今日 ×3／1日の上限を超えた（今日の分がある）×2／やる日が今日など ×1"""
+    if any(r in SHEET_URGENT_REASONS for r in (reasons or [])):
+        return 3
+    if isinstance(today_min, (int, float)) and not isinstance(today_min, bool) and today_min > 0:
+        return 2
+    return 1
+
+
+def _name_key(title) -> str:
+    return str(title or "").strip().casefold()
+
+
+def roulette_candidates(mock_exam_done: bool, must: list | None = None, items: list | None = None,
+                        sheet: dict | None = None, live=()) -> tuple[int, list[dict], dict[int, int]]:
+    """勉強の抽選の候補（2026-12-07 依頼者の決定。前の段に候補があれば、その段からだけ出す）。
+
+    ① 今日の必須（todo_items kind=must）の未完了
+    ② シートの1段目（今日やる分）。重み：sheet_today_weight
+    ③ シートの2段目＋ルーレット項目（assignments）で期限が7日以内（期限切れを含む）。重み：期限の倍率（重点×3）
+    ④ シートの3段目で締め切りのあるもの＋ルーレット項目で期限が8日以上先。重み：×1（重点×3）
+    ⑤ 締め切りのないもの（シート・ルーレット項目）＋（未実施なら）TOEIC模擬試験。ほかが全部ないときだけ
+    同じ名前の決まり：
+      - シートの行どうしは ID で区別して両方残す（同じ名前の行が2つあっても消さない）
+      - シートでない候補（必須・ルーレット項目・模試）どうしは、いちばん先の段の1つだけ（重みは大きいほう）
+      - シートの行と同じ名前のシートでない候補は、シートの行にまとめる（sheet_task_id を外さない）。
+        段は先のほう・重みは大きいほう。同じ名前のシートの行が2つ以上あれば、いちばん先の段の行にまとめる
+    live：いま計測している項目の名前（小窓・集中モード）。どの種類の候補にも出さない
+    must / items / sheet は呼び出し側（focus_api）が渡す（シートの出さない行はもう除いてある）：
+      items：[(title, focus), ...] か [(title, focus, days_left), ...]（days_left＝期限まであと何日。None＝期限なし）
+      sheet：{"today": [{id, name, reasons, today_min}], "week": [{id, name, days_left}], "rest": [{id, name, days_left}]}
+    戻り値：(出す段, 候補 [{title, weight, stage, sheet_task_id, kind, days_left}], 段ごとの件数 {段: 件数})
     """
-    must = list(must or [])
-    if must:
-        return must
-    rows = []
-    for it in (items or []):
-        title, focus = it[0], it[1]
-        days_left = it[2] if len(it) > 2 else None
-        rows.append((title, bool(focus), days_left))
-    stage1 = [r for r in rows if roulette_stage(r[2]) == 1]
-    pool = []
-    for title, focus, days_left in (stage1 or rows):
-        pool.extend([title] * item_weight(focus, days_left))
-    if stage1:
-        return pool
+    skip = {_name_key(n) for n in live or () if _name_key(n)}
+    sheet_rows: list[dict] = []
+    others: dict[str, dict] = {}
+
+    def row(stage: int, title, weight: int, kind: str, sheet_id: str = "", days_left=None, **extra) -> dict | None:
+        title = str(title or "").strip()
+        if not title or _name_key(title) in skip:
+            return None
+        return {"title": title, "weight": max(1, int(weight)), "stage": stage, "sheet_task_id": sheet_id,
+                "kind": kind, "days_left": days_left, **extra}
+
+    def add_other(r: dict | None) -> None:
+        if r is None:
+            return
+        key = _name_key(r["title"])
+        cur = others.get(key)
+        if cur is None or r["stage"] < cur["stage"]:
+            if cur is not None:
+                r["weight"] = max(r["weight"], cur["weight"])
+            others[key] = r
+        else:
+            cur["weight"] = max(cur["weight"], r["weight"])
+
+    for t in must or []:
+        add_other(row(STAGE_MUST, t, 1, "must"))
+    sheet = sheet or {}
+    for r in sheet.get("today") or []:
+        sheet_rows.append(row(STAGE_TODAY, r.get("name"), sheet_today_weight(r.get("reasons"), r.get("today_min")),
+                              "sheet", str(r.get("id") or ""), r.get("days_left"), reasons=list(r.get("reasons") or []),
+                              today_min=r.get("today_min"), per_day=r.get("per_day")))
+    for r in sheet.get("week") or []:
+        sheet_rows.append(row(STAGE_WEEK, r.get("name"), deadline_weight(r.get("days_left")), "sheet",
+                              str(r.get("id") or ""), r.get("days_left"), per_day=r.get("per_day")))
+    for r in sheet.get("rest") or []:
+        dl = r.get("days_left")
+        sheet_rows.append(row(STAGE_LATER if dl is not None else STAGE_NO_DUE, r.get("name"), 1, "sheet",
+                              str(r.get("id") or ""), dl, per_day=r.get("per_day")))
+    sheet_rows = [r for r in sheet_rows if r is not None]
+    for it in items or []:
+        title, focus = it[0], bool(it[1])
+        dl = it[2] if len(it) > 2 else None
+        stage = STAGE_NO_DUE if dl is None else STAGE_WEEK if roulette_stage(dl) == 1 else STAGE_LATER
+        add_other(row(stage, title, item_weight(focus, dl), "assignment", "", dl, focus=focus))
     # 今の動き：mock_exam_done（daily_state）は日付が変わっても戻らない（crud._DATE_RESET_VALUES に無い）ので、
     # 一度「模試」を選ぶと、それ以降「TOEIC模擬試験」は抽選に出てこない。
     # 依頼者への質問：模試は「一度だけ」でよいか、日付が変わったら（または週ごとに）また出すか。決まるまで動きは変えない
     if not mock_exam_done:
-        pool.append("TOEIC模擬試験(2時間)")
-    return pool or ["（勉強項目がありません・編集モードで追加/有効化してください）"]
+        add_other(row(STAGE_NO_DUE, MOCK_EXAM_TITLE, 1, "mock"))
+    # シートでない候補と同じ名前のシートの行があれば、いちばん先の段のシートの行にまとめる
+    first_sheet: dict[str, dict] = {}
+    for r in sorted(sheet_rows, key=lambda r: r["stage"]):
+        first_sheet.setdefault(_name_key(r["title"]), r)
+    merged = list(sheet_rows)
+    for key, o in others.items():
+        target = first_sheet.get(key)
+        if target is None:
+            merged.append(o)
+            continue
+        target["stage"] = min(target["stage"], o["stage"])
+        target["weight"] = max(target["weight"], o["weight"])
+    counts = {s: 0 for s in STAGE_LABEL}
+    for r in merged:
+        counts[r["stage"]] += 1
+    for s in sorted(counts):
+        if counts[s]:
+            return s, [r for r in merged if r["stage"] == s], counts
+    return 0, [], counts
+
+
+def get_pool(mock_exam_done: bool, must: list | None = None, items: list | None = None,
+             sheet: dict | None = None, live=()) -> list:
+    """勉強の抽選プール（名前を重みの数だけ並べたもの）。決まりは roulette_candidates。空なら案内の1件"""
+    _stage, cands, _counts = roulette_candidates(mock_exam_done, must, items, sheet, live)
+    pool = [c["title"] for c in cands for _ in range(c["weight"])]
+    return pool or [EMPTY_POOL_TITLE]
+
+
+def pick_candidate(cands: list[dict]) -> dict:
+    """重みつきで1つ選ぶ。空なら案内の1件（始められる名前ではない）"""
+    if not cands:
+        return {"title": EMPTY_POOL_TITLE, "weight": 1, "stage": 0, "sheet_task_id": "", "kind": "empty", "days_left": None}
+    return random.choices(cands, weights=[c["weight"] for c in cands], k=1)[0]
 
 
 def roll_once(settings: dict, last_was_refresh: bool, force_study_only: bool,
               mock_exam_done: bool, can_game: bool, must: list | None = None,
-              items: list | None = None) -> dict:
+              items: list | None = None, sheet: dict | None = None, live=()) -> dict:
     """ルーレット1回分の抽選。
 
     気分転換の次・SOS明け・短縮修了後は『勉強のみ』
     （気分転換は「なし(連続お休み)」になる）。
-    must（今日の必須の未完了一覧）があれば勉強側はそこからのみ抽選する（気分転換側は通常どおり）。
+    勉強側の決まりは roulette_candidates（今日の必須 → シートの1段目 → 7日以内 → 先のもの → 締め切りなし）。
+    シートの行が出たら sheet_task_id にその ID（集中モードで始めると記録をそのやることに結び付ける）。
     """
     study_only = last_was_refresh or force_study_only
     refresh_pool = active_items(settings, "refresh_list") + (GAME_LIST if can_game else [])
     refresh_pool = refresh_pool or ["（気分転換項目がありません）"]
+    _stage, cands, _counts = roulette_candidates(mock_exam_done, must, items, sheet, live)
+    picked = pick_candidate(cands)
     return {
-        "勉強": random.choice(get_pool(settings, mock_exam_done, must, items)),
+        "勉強": picked["title"],
         "気分転換": "なし(連続お休み)" if study_only else random.choice(refresh_pool),
+        "sheet_task_id": picked["sheet_task_id"],
     }
 
 

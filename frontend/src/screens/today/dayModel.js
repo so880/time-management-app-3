@@ -5,16 +5,16 @@ import { hmToMin } from '../../lib/format.js'
 import { isRecord, itemSpans } from '../../lib/schedule.js'
 
 // 色：tokens.css の --tl-*（黒・白それぞれでコントラストを確かめた値。Apple のカレンダーと同じ「薄い面＋濃い棒＋読める文字」）。
-// 種類：fixed＝時間割（授業・生活）／event＝予定・Google／habit＝習慣／rec＝記録（実績・勉強）／notion＝Notion／空き＝free
+// 種類：fixed＝時間割（授業・生活）／event＝予定・Google／habit＝習慣／rec＝記録（実績・勉強）／sheet＝シート（Google スプレッドシート）／空き＝free
 export const KIND_COLOR = {
   fixed: 'var(--tl-fixed)', event: 'var(--tl-event)', habit: 'var(--tl-habit)', rec: 'var(--tl-rec)',
-  notion: 'var(--tl-notion)', free: 'var(--tl-free)',
+  sheet: 'var(--tl-sheet)', free: 'var(--tl-free)',
 }
 export const KIND_TEXT = {
   fixed: 'var(--tl-fixed-text)', event: 'var(--tl-event-text)', habit: 'var(--tl-habit-text)', rec: 'var(--tl-rec-text)',
-  notion: 'var(--tl-notion-text)', free: 'var(--tl-free-text)',
+  sheet: 'var(--tl-sheet-text)', free: 'var(--tl-free-text)',
 }
-export const kindOf = (it) => (it.category === '習慣' ? 'habit' : isRecord(it) ? 'rec' : it.kind === 'notion' ? 'notion'
+export const kindOf = (it) => (it.category === '習慣' ? 'habit' : isRecord(it) ? 'rec' : it.kind === 'sheet' ? 'sheet'
   : it.kind === 'schedule' ? 'fixed' : 'event')
 export const colorOf = (it) => KIND_COLOR[kindOf(it)]
 export const textColorOf = (it) => KIND_TEXT[kindOf(it)]

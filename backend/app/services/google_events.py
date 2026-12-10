@@ -16,7 +16,9 @@ def google_events_between(db: Session, start: str, end: str) -> dict[str, list]:
     for r in rows:
         ev = {"id": r.event_id, "title": r.title, "allday": bool(r.allday), "date": r.date,
               "endDate": r.end_date, "start": r.start, "end": r.end, "location": r.location,
-              "created": r.created, "recurring": r.recurring, "ownedByMe": r.owned_by_me}
+              "created": r.created, "recurring": r.recurring, "ownedByMe": r.owned_by_me,
+              # シートの写しが作った予定の印（T…・E…。形の違う印は "?"。無ければ ""。2026-12-03 版6）
+              "sheetId": r.sheet_id or ""}
         s = max(ev.get("date", ""), start)
         e = min(ev.get("endDate") or ev.get("date", ""), end)
         if not s or not e or e < s:

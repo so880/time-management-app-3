@@ -54,8 +54,7 @@ def _settings(**over):
 
 def test_pool_must_has_priority():
     # 今日の必須（未完了）があれば、勉強の抽選はそこからのみ（todo_items から呼び出し側が渡す）
-    s = _settings()
-    assert logic.get_pool(s, mock_exam_done=True, must=["必須1", "必須2"]) == ["必須1", "必須2"]
+    assert logic.get_pool(mock_exam_done=True, must=["必須1", "必須2"]) == ["必須1", "必須2"]
 
 
 ITEMS = [("A", False), ("B", False)]  # ルーレット項目（title, focus）は呼び出し側が渡す
@@ -63,26 +62,22 @@ ITEMS = [("A", False), ("B", False)]  # ルーレット項目（title, focus）�
 
 def test_pool_no_unfinished_must_falls_back_to_items():
     # 必須がすべて完了（空）ならルーレット項目から抽選
-    s = _settings()
-    pool = logic.get_pool(s, mock_exam_done=True, must=[], items=ITEMS)
+    pool = logic.get_pool(mock_exam_done=True, must=[], items=ITEMS)
     assert "A" in pool and "B" in pool
 
 
 def test_pool_focus_items_are_tripled():
-    s = _settings()
-    pool = logic.get_pool(s, mock_exam_done=True, items=[("重点X", True)])
+    pool = logic.get_pool(mock_exam_done=True, items=[("重点X", True)])
     assert pool.count("重点X") == 3
 
 
 def test_pool_mock_exam_only_when_not_done():
-    s = _settings()
-    assert "TOEIC模擬試験(2時間)" in logic.get_pool(s, mock_exam_done=False, items=ITEMS)
-    assert "TOEIC模擬試験(2時間)" not in logic.get_pool(s, mock_exam_done=True, items=ITEMS)
+    assert "TOEIC模擬試験(2時間)" in logic.get_pool(mock_exam_done=False, items=ITEMS)
+    assert "TOEIC模擬試験(2時間)" not in logic.get_pool(mock_exam_done=True, items=ITEMS)
 
 
 def test_pool_empty_items_gives_placeholder():
-    s = _settings()
-    pool = logic.get_pool(s, mock_exam_done=True, items=[])
+    pool = logic.get_pool(mock_exam_done=True, items=[])
     assert len(pool) == 1 and "勉強項目がありません" in pool[0]
 
 

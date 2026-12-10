@@ -1,6 +1,4 @@
 """月カレンダー（/api/life/calendar）と1日分まとめ（/api/life/day、タイムライン用）の API。
-
-gcal_sync・jobs_api は関数の中で読み込む（gcal_sync が life_api を読み込むため、import の循環を避ける）。
 """
 from datetime import datetime, timedelta
 
@@ -8,14 +6,14 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import clock, jobs_api, models, notion_sync, schemas
+from . import clock, jobs_api, models, schemas
 from .database import get_db
 from .life_days import day_info, day_infos
 from .life_events import event_dict, list_entries, list_events
 from .life_habits import habit_blocks_for
 from .life_pc import pc_sessions_for_date
-from .life_schedule import blocks_between, blocks_for
-from .services import google_events
+from .life_days import blocks_between, blocks_for
+from .services import sheet_view
 
 router = APIRouter()
 
@@ -60,10 +58,10 @@ def calendar_month(month: schemas.MonthStr, db: Session = Depends(get_db)):
         for d in clock.iter_days(max(j_start, m_start), min(j_end, m_end)):
             jobs_by_day.setdefault(d, []).append(je)
 
-    # Googleメインカレンダーの予定（読み取り専用。5分ごとに取り込んだもの）
-    google_by_day = google_events.google_events_between(db, m_start, m_end)
-    # Notion の予定・作業予定（表示だけ。Google と同じ名前で時間が重なるものは出さない）
-    notion_by_day = notion_sync.notion_events_between(db, m_start, m_end, google_by_day)
+    # Googleメインカレンダーの予定（読み取り専用。5分ごとに取り込んだもの）と、シートの予定・締切（2026-12-03）。
+    # シートから写した Google の予定は、代わりに出すシートの行があれば出さない（二重にしない：services/sheet_view）。
+    # Notion の予定は出さない（Notion の取り込みは止めた：2026-12-03 依頼者の決定 6）
+    google_by_day, sheet_by_day = sheet_view.calendar_between(db, m_start, m_end)
 
     days = []
     for i in range(n_days):
@@ -77,7 +75,7 @@ def calendar_month(month: schemas.MonthStr, db: Session = Depends(get_db)):
             "assignments": asg_by_day.get(d, []),
             "jobs": jobs_by_day.get(d, []),
             "google": google_by_day.get(d, []),
-            "notion": notion_by_day.get(d, []),
+            "sheet": sheet_by_day.get(d, []),
             "class_count": len(classes),
             "class_titles": [b["title"] for b in classes][:4],
         })
@@ -120,15 +118,15 @@ def get_day(date: schemas.DateStr, db: Session = Depends(get_db)):
             "minutes": r.minutes,
         })
 
-    google = google_events.google_events_for(db, date)
+    google, sheet = sheet_view.calendar_for(db, date)
     return {
         "date": date,
         **info,  # weekday / effective_weekday / is_holiday / holiday_name / override
         "schedule": schedule,
         "events": events,
-        "google": google,  # Googleメインカレンダー（表示専用）
-        # Notion の予定・作業予定（表示と空き時間の計算だけ。Google と重なるものは除く）
-        "notion": notion_sync.notion_events_for(db, date, google),
+        "google": google,  # Googleメインカレンダー（表示専用。シートから写したものは除く）
+        # シートの予定（予定タブ）・締切（やること）。表示と空き時間の計算だけ（制限・特例には使わない）
+        "sheet": sheet,
         "entries": entries,
         "study": study,
         "pc": pc_sessions_for_date(db, date),

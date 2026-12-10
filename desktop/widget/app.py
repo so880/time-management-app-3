@@ -7,17 +7,20 @@ import time
 
 from PySide6.QtCore import QEasingCurve, QPointF, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QApplication, QMenu, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QToolTip, QVBoxLayout, QWidget
 
 import appctl
 
-from . import state
+from . import fatigue, state
 from .auto import RUN_LABEL as AUTO_RUN_LABEL
 from .auto import TASK_LABEL as AUTO_TASK_LABEL
 from .auto import AutoInbox, answer_message, answer_payload
 from .auto_ui import AutoAskBubble
 from .backend import COMMAND_POLL_MS, PING_MS, BackendClient, CommandPoller, send_blocking
-from .buttons import PlayButton, TaskPill
+from .calib import CalibInbox, play_tone
+from .calib_ui import CalibCard
+from .counted_ui import CountedCard
+from .buttons import PlayButton, TaskPill, TiredButton
 from .clock import fmt_clock, next_tick_ms, since_text
 from .docking import DockController, screen_named
 from .edge import EdgeController
@@ -26,8 +29,9 @@ from .geometry import DOCK_SHAPE, FACE_PAD, FACE_RADIUS, FACE_SIZE, SHAPE_DEFAUL
 from .notice import NoticeInbox
 from .notice_ui import AskBubble, BlockOverlay
 from .picker import NOTHING, TaskPicker
-from .session import (CommandInbox, TimerSession, forced_message, presence_mode_text, record_message,
-                      record_payload, recorded_minutes, should_retry)
+from .session import (CommandInbox, TimerSession, counted_note, forced_message, live_counted,
+                      live_counted_text, presence_mode_text, record_message, record_payload, recorded_minutes,
+                      should_retry)
 from .shapes import FACE_IN_MS, FACE_RUN_MS, MORPH_MS, MORPH_OVERSHOOT, MORPH_SLACK, STRIP_STATUS_SEC, face_layout
 from .state import DOCKS, MINI_STYLES, PREF_DOCK, PREF_MINI, PREF_SCREEN
 from .style import WIDGET_QSS, grab_clear, make_anim, restart_anim, text_width, ui_font
@@ -71,6 +75,11 @@ class QuickWidget(QWidget):
         self._presence_warn = ""
         # 在席判定の段階（ping の返事 presence_mode・presence_from）→「記録中」の横に出す短い文（presence_mode_text）
         self._presence_mode = ""
+        # 計測中の数える分（ping の返事 live：本体の services/counting.live_view）。面・画面のふちに
+        # 「計測 ○分／数えた ○分」を出す（2026-12-01）
+        self._live = None
+        # 記録したあとの「計測 ○分のうち、数えたのは ○分。数えなかった内訳：…」の札（数えなかった分があるときだけ）
+        self._counted_card = CountedCard()
         self._inflight = []        # 本体へ送っている途中の記録（控えから同じものを二重に送らない）
         self._inbox = CommandInbox()   # アプリ・スマホからの指示（同じ指示は1回だけ・選んでいる間の開始は覚える）
         # 勉強ではない状態の判定のお知らせ（指示の返事の activity）：記録だけ＝小さな質問、本番＝全画面の表示
@@ -80,6 +89,9 @@ class QuickWidget(QWidget):
         # ⏱ 自動のタイマー：保留（何をしていたか答える前の自動の計測）の一覧と、答えの吹き出し（auto.py）
         self._auto = AutoInbox()
         self._auto_ask = AutoAskBubble(self._send_auto_answer, self._auto_later)
+        # 📷 在席の調整の合図（指示の返事の calibration）：段階・やること・残り時間の札と、変わり目・終わりの短い音
+        self._calib = CalibInbox()
+        self._calib_card = CalibCard(self._calib.close)
 
         self.card = FaceCard(self)
         outer = QVBoxLayout(self)
@@ -92,6 +104,17 @@ class QuickWidget(QWidget):
         self.play_btn = PlayButton(self.card)
         self.play_btn.clicked.connect(self.toggle)
         self._face_parts = (self.pill, self.play_btn)
+        # 「疲れた」（計測中だけ面に出す。押したあとしばらくは「取り消す」。2026-12-03 決定 5。widget/fatigue.py）。
+        # 止まっている間は出さないので _face_parts には入れず、_layout_face で出す・隠す
+        self._fatigue = fatigue.FatigueMarks()
+        self.tired_btn = TiredButton(self.card, fatigue.TIP)
+        self.tired_btn.set_text(fatigue.LABEL)
+        self.tired_btn.clicked.connect(self._on_tired)
+        self.tired_btn.hide()
+        self._tired_w = TiredButton.need_width((fatigue.LABEL, fatigue.UNDO_LABEL))
+        self._tired_wait = QTimer(self)
+        self._tired_wait.setSingleShot(True)
+        self._tired_wait.timeout.connect(self._layout_face)
         self._picker = TaskPicker(self, on_choose=self._on_pick, on_record=self._picker_record,
                                   on_closed=self._picker_closed)
         self._picker_closed_at = 0.0
@@ -246,12 +269,23 @@ class QuickWidget(QWidget):
         data = r.data if isinstance(r.data, dict) else {}
         warn = str(data.get("presence_warn") or "")
         mode = presence_mode_text(data.get("presence_mode"), data.get("presence_from"))
-        if warn != self._presence_warn or mode != self._presence_mode:
+        live = data.get("live") if isinstance(data.get("live"), dict) and self.session.running else None
+        if warn != self._presence_warn or mode != self._presence_mode or live != self._live:
             self._presence_warn = warn
             self._presence_mode = mode
+            self._live = live
             self._layout_face()
+            self._push_counting()
         self._flush_pending()  # 本体が応答した：送れなかった記録があれば送る
         # アプリ・スマホからの指示は /api/widget/command（1秒ごとの CommandPoller）だけで受け取る
+
+    def _push_counting(self):
+        """画面のふち（ミニ表示）に「数えた ○分」と、数えていないときの注意を渡す"""
+        running = self.session.running
+        short = live_counted_text(self._live, self._elapsed(), auto=bool(self.session.auto), short=True) if running else ""
+        self.card.set_counting(short, self._presence_warn if running else "")
+        if self.mini:
+            self.edge.push_info()
 
     def _handle_command(self, reply):
         """アプリからの「この習慣でタイマー開始」（習慣の全画面ロック → 小窓で開始）・
@@ -259,6 +293,7 @@ class QuickWidget(QWidget):
         勉強ではない状態の判定のお知らせ（activity）もここで受け取る（本番のタイマーの停止は、ふつうの stop の指示で届く）"""
         if isinstance(reply, dict):
             self._handle_notice(reply.get("activity"))
+            self._handle_calibration(reply.get("calibration"))
             if self._auto.rev_changed(reply.get("auto_rev")):
                 self._load_auto_pending()   # 自動の計測の保留が変わった
         action = self._inbox.decide(reply, self.session.running, self.session.awaiting is not None,
@@ -348,6 +383,18 @@ class QuickWidget(QWidget):
         else:
             self._ask.hide()
 
+    def _handle_calibration(self, cue):
+        """在席の調整の合図（calib.py）。札は小窓の近く（ほかの吹き出しと重ならない所）に出す。前には出すがフォーカスは取らない"""
+        action = self._calib.decide(cue)
+        if action is None:
+            return
+        if action[0] == "hide":
+            self._calib_card.hide_cue()
+            return
+        if action[0] == "show":
+            self._calib_card.show_cue(action[1], self, avoid=(self._auto_ask, self._ask))
+        play_tone(action[2], log)
+
     def _send_answer(self, nid, value):
         """「合っていましたか」・「判定が違っていた」の答えを本体へ（記録するだけ。判定・数え方は変わらない）"""
         self._notices.answered()
@@ -387,6 +434,8 @@ class QuickWidget(QWidget):
         self.docker.close()
         self._ask.close()
         self._auto_ask.close()
+        self._calib_card.close()
+        self._counted_card.close()
         self._block.close_all(False, forced=True)
         super().closeEvent(e)
 
@@ -398,6 +447,7 @@ class QuickWidget(QWidget):
             # 画面のふち：部品は使わず FaceCard が描く。大きさはホバーに合わせて変える
             for w in self._face_parts:
                 w.hide()
+            self.tired_btn.hide()
             self.setMinimumSize(1, 1)
             self.setMaximumSize(16777215, 16777215)
             self.edge.push_info()
@@ -468,6 +518,7 @@ class QuickWidget(QWidget):
                        "pix": pix, "t": 0.0}
         for wd in self._face_parts:
             wd.hide()
+        self.tired_btn.hide()
         self.card.set_look(self.shape, False, self.mini_style, self.session.running)
         self._layout_face()   # 新しい形の中身（動きの後半で薄く出す）
         # 新しい形の押せる部品も、動きの間は絵として一緒に薄く出す（最後に本物の部品に入れ替える）
@@ -516,13 +567,16 @@ class QuickWidget(QWidget):
             return
         elapsed = self._elapsed()
         time_w = text_width(ui_font(17, True), fmt_clock(elapsed))
-        L = face_layout(self.shape, self._run_t, self.pill.face_need_width(), time_w)
-        for wd, r in ((self.pill, L["pill"]), (self.play_btn, L["btn"])):
+        L = face_layout(self.shape, self._run_t, self.pill.face_need_width(), time_w, self._tired_w)
+        for wd, r in ((self.pill, L["pill"]), (self.play_btn, L["btn"]), (self.tired_btn, L["tired"])):
             wd.setGeometry(QRect(int(round(FACE_PAD + r.x())), int(round(FACE_PAD + r.y())),
                                  int(round(r.width())), int(round(r.height()))))
         strip_status = self._strip_status_on()
         if self._morph is None:
             self.pill.setVisible(not strip_status)
+            # 「疲れた」は記録中だけ（切り替わりの途中は、時間の欄が開ききってから出す）
+            self.tired_btn.setVisible(self.session.running and self._run_t > 0.6)
+            self.tired_btn.set_text(self._fatigue.label(time.time()))
         self.play_btn.set_run(self._run_t)
         auto = bool(self.session.running and self.session.auto)
         self.card.set_face({
@@ -533,6 +587,8 @@ class QuickWidget(QWidget):
             "strip_status": strip_status,
             "warn": self._presence_warn if self.session.running else "",
             "mode": self._presence_mode if self.session.running else "",
+            # 「計測 ○分／数えた ○分」（自動の計測・古い本体なら None）
+            "counted": live_counted(self._live, elapsed, auto) if self.session.running else None,
             "run_label": AUTO_RUN_LABEL if auto else "",   # 自動で計測中（答えるまで数えません）
         })
 
@@ -657,6 +713,35 @@ class QuickWidget(QWidget):
             self.edge.leave()
         super().leaveEvent(e)
 
+    # ---- 疲れた（記録だけ。タイマーは止めない） ----
+    def _on_tired(self):
+        now = time.time()
+        act = self._fatigue.action(now)
+        if act is None or not self.session.running:
+            return
+        self._fatigue.busy = True
+        kind, path = act
+
+        def done(r):
+            if kind == "mark":
+                text = self._fatigue.marked(r.data, time.time()) if r.ok else self._fatigue.failed(r.status)
+                if r.ok:   # 取り消しの時間が過ぎたら「疲れた」に戻す
+                    self._tired_wait.start(int(max(0.0, self._fatigue.until - time.time()) * 1000) + 50)
+            else:
+                text = self._fatigue.undone(r.ok)
+            self._layout_face()
+            self._tired_tip(text)
+        if kind == "mark":
+            self.client.send(path, {}, done)
+        else:
+            self.client.request("DELETE", path, done)
+
+    def _tired_tip(self, text):
+        """押した結果の短い文を、ボタンの近くに数秒だけ出す（計測中は面に状態の文を出す場所がないため）"""
+        if self.tired_btn.isVisible():
+            QToolTip.showText(self.tired_btn.mapToGlobal(self.tired_btn.rect().bottomLeft()), text, self.tired_btn,
+                              self.tired_btn.rect(), 4000)
+
     # ---- スタート / ストップ ----
     def toggle(self):
         if self.session.awaiting is not None:
@@ -676,7 +761,10 @@ class QuickWidget(QWidget):
             self.pill.set_task(AUTO_TASK_LABEL)   # 名前の欄に「自動で計測中」（押すと項目を選んで始め直せる）
         self.pill.setEnabled(bool(self.session.auto))
         self._set_status("")
+        self._counted_card.hide()   # 前の記録の札は、次の計測を始めたら消す
+        self._live = None
         self.card.set_running(True)
+        self._push_counting()
         self._animate_run(1.0)
         self._schedule_tick()
         self._push_state()  # 開始を即座にアプリへ知らせる（started_at つき）
@@ -690,10 +778,13 @@ class QuickWidget(QWidget):
         if outcome is None:
             return
         self._timer.stop()
+        self._live = None
+        self._presence_warn = ""
         self._push_state()  # 終了を即座にアプリへ知らせる（記録の前。選ぶ板を開いている間も待たせない）
         if self.mini:
             self.set_mini(False)  # 選ぶ板・記録の文が見えるように元の大きさへ
         self.card.set_running(False)
+        self._push_counting()
         self._animate_run(0.0)
         if outcome[0] == "auto":
             # 自動の計測：小窓では記録しない。保留にしたかは本体が決める（保留があれば吹き出しで「何をしていましたか」を聞く）。
@@ -713,7 +804,8 @@ class QuickWidget(QWidget):
             self._open_picker("record", activate=not remote, minutes=minutes)
             self._refresh_tasks()   # 最新の一覧（届いたら板に反映）
             return
-        self._record_and_reset(outcome[1], reason=forced.get("reason") if forced else "")
+        self._record_and_reset(outcome[1], reason=forced.get("reason") if forced else "",
+                               resume=bool(forced and forced.get("resume")))
 
     def _finish_record(self, task):
         """何をやったか選び終えた（task=None は「記録しない」）：仮の記録を本当の記録に置き換えて送る"""
@@ -729,12 +821,17 @@ class QuickWidget(QWidget):
         else:
             self._push_state()   # 選び終えた（「記録しない」も）：アプリの「小窓で記録を選んでください」を消す
 
-    def _record_and_reset(self, item, reason=""):
+    def _record_and_reset(self, item, reason="", resume=False):
         """記録を送る。面はすぐ次の計測に備え、記録の結果（本体が実際に記録した分数）は返事が来たら出す。
-        reason（本体が自動で止めた理由）があれば、止めたことも一緒に出す"""
+        reason（本体が自動で止めた理由）があれば、止めたことも一緒に出す。
+        resume（席を離れて止めた）なら同じ項目を選んだままにし、札で「▶ で続きから」を知らせる（2026-12-01）"""
         def done(r):
             if r.ok:
                 self._set_status(forced_message(reason, item, r.data) if reason else record_message(item, r.data))
+                if resume:
+                    self._show_resume(item, reason, r.data)
+                else:
+                    self._show_counted(item, r.data)
             elif should_retry(r.status):
                 self._set_status(OFFLINE_TEXT)
             else:
@@ -742,8 +839,33 @@ class QuickWidget(QWidget):
             self._push_state()  # 記録したことをアプリへ知らせる（今日の勉強時間の表示を更新させる）
         self._send_record(item, done)
         self._reset_after_stop()
+        if resume and item.get("task"):
+            self.select_task(item["task"])   # ▶ を押すと同じ項目を新しい計測として始める（止まっていた間は数えない）
+
+    def _show_resume(self, item, reason, reply):
+        """席を離れて止めた：「席を離れたので 10:05 で止めました」「計測 ○分・数えたのは ○分」と、続きから始める方法"""
+        task = item.get("task") or "勉強"
+        title = forced_message(reason, item, reply).split("。")[0]
+        c = reply.get("counted") if isinstance(reply, dict) else None
+        if isinstance(c, dict) and c.get("measured_min"):
+            text = f"計測 {int(c['measured_min'])}分・数えたのは {int(c.get('credited_min') or 0)}分"
+            if c.get("uncounted_min"):
+                text = str(c.get("text") or text)
+        else:
+            text = f"「{task}」{recorded_minutes(item, reply)}分を記録しました"
+        self._counted_card.show_text(title, text, self, avoid=(self._auto_ask, self._ask, self._calib_card),
+                                     hint=f"席に戻ったら ▶ で「{task}」を続きから始められます（止まっていた間は数えません）")
+
+    def _show_counted(self, item, reply):
+        """数えなかった分があれば、内訳の札を出す（「計測 205分のうち、数えたのは 6分。数えなかった内訳：…」）"""
+        _short, full = counted_note(reply)
+        if full:
+            task = item.get("task") or "勉強"
+            self._counted_card.show_text(f"「{task}」を記録しました", full, self,
+                                         avoid=(self._auto_ask, self._ask, self._calib_card))
 
     def _reset_after_stop(self):
+        self._fatigue.reset()
         self.session.reset()
         self.select_task(None)
         self.pill.setEnabled(True)
@@ -761,6 +883,8 @@ class QuickWidget(QWidget):
         if self._save_ticks % SAVE_EVERY_TICKS == 0:
             self.session.save()
         if self.mini:
+            if self._elapsed() % 60 == 0:
+                self._push_counting()   # 試運転の日の「数えた ○分」は計測の分と一緒に進む
             self.edge.tick(self._elapsed())
         else:
             self._layout_face()   # 時間・進み具合（細いバーは桁が増えると時間の欄が広がる）

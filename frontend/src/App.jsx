@@ -10,6 +10,7 @@ import { useMedia } from './lib/useMedia.js'
 import { usePolling } from './lib/usePolling.js'
 import DaySetup from './fullscreen/DaySetup.jsx'
 import HabitLock from './fullscreen/HabitLock.jsx'
+import { UxScreen } from './lib/uxlog.js'
 
 // 本体に繋がらないときのお知らせ（どの画面でも同じものを 1 つだけ出す）
 // remote（スマホ・iPad から Tailscale 経由）のときは、PC が止まっている・Tailscale が切れている案内
@@ -54,7 +55,7 @@ function App() {
   const [setupForced, setSetupForced] = useState(false)  // ?daysetup=1 で開いた画面を確定したら閉じる
   // 習慣の時間帯の全画面ロック（habit が入っていれば表示。30秒ごと＋操作後に再取得）
   const [habitNow, setHabitNow] = useState(null)
-  // スマホ・iPad から Tailscale 経由で開いたか（GET /api/remote/info。読めない古い本体なら PC の中として扱う）
+  // スマホ・iPad から Tailscale 経由で開いたか（GET /api/remote/info。読めなければ PC の中として扱う）
   const [remote, setRemote] = useState(null)
   const [savedView, setSavedView] = useState(readSavedView)
   const narrow = useMedia(`(max-width: ${PHONE_MAX_WIDTH - 1}px)`)
@@ -67,7 +68,7 @@ function App() {
     toastTimer.current = setTimeout(() => setToast(null), 2500)
   }, [])
 
-  // 初期化（init_session 相当：サーバー側で日付またぎリセットも行われる）。失敗したら理由を出す
+  // 初期化（設定・今日の状態・記録を読む。日付が変わったあとの今日の値は本体がその場で当てはめる）。失敗したら理由を出す
   useEffect(() => {
     Promise.all([api.getSettings(), api.getState(), api.getLogs()])
       .then(([s, st, lg]) => {
@@ -136,7 +137,7 @@ function App() {
 
   // 同じブラウザでアプリを使うタブは1枚だけ：main.jsx と lib/tabGuard.js が決める（待機中のタブではこの App は動かない）
 
-  // 背景の適用（components/background.py 相当）
+  // 背景（設定 bg_mode：カフェ画像／アップロード画像／黒画面）
   useEffect(() => {
     if (!settings) return
     const mode = settings.bg_mode ?? 'カフェ画像'
@@ -154,7 +155,7 @@ function App() {
     }
   }, [settings])
 
-  // テーマ（黒／白）：設定 ui_theme を html[data-theme] に（IosShell も同じことをする。スマホのホームは IosShell を通らないため）
+  // テーマ（黒／白）：設定 ui_theme を html[data-theme] に（CSS 変数で色が変わる。どの画面でもここだけで決める）
   const uiTheme = settings?.ui_theme
   useEffect(() => {
     document.documentElement.dataset.theme = uiTheme === 'light' ? 'light' : 'dark'
@@ -188,6 +189,7 @@ function App() {
     return (
       <>
         <PhoneHome showToast={showToast} onFullView={() => chooseView('full')} />
+        <UxScreen part="base" name="phone" />
         <ConfirmHost />
         {toast && <div className="toast" role="status">{toast}</div>}
         {netDown && <NetBanner remote={remote} />}
@@ -219,6 +221,7 @@ function App() {
   return (
     <>
       {screen}
+      <UxScreen part="base" name={screen.type === DaySetup ? 'daysetup' : screen.type === HabitLock ? 'habitlock' : null} />
       {remote && <RemoteNote onPhone={() => chooseView('phone')} />}
       <ConfirmHost />
       {toast && <div className="toast" role="status">{toast}</div>}

@@ -2,7 +2,7 @@
 // 書き込みは親（JobIos.jsx）の act（useAsyncAction の run と同じ形）を通す
 import { useState } from 'react'
 import * as api from '../../../api.js'
-import { ChoiceBadge, ChoiceSelect, EMPTY_EVENT, EMPTY_FORM, KINDS, PRIORITIES, StatusChips, fmtSpan } from './jobParts.jsx'
+import { ChoiceSelect, DateRange, EMPTY_FORM, EventRow, KINDS, PRIORITIES, StatusChips, TimeRange, useEventForm } from './jobParts.jsx'
 
 // 🔖 応募を考えている企業をサッとメモ（会社名だけでOK → 「気になる」に入る）
 export function QuickAdd({ act, busy, showToast }) {
@@ -30,13 +30,12 @@ export function QuickAdd({ act, busy, showToast }) {
 
 // 会社に紐づかない就活予定（合同説明会・就活イベントなど）
 export function StandaloneEvents({ items, act, busy, showToast }) {
-  const [form, setForm] = useState(EMPTY_EVENT)
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const ev = useEventForm()
   const add = async () => {
-    if (!form.date) { showToast?.('日付を入力してください'); return }
-    if (!form.label.trim()) { showToast?.('予定の名前を入力してください'); return }
-    const r = await act(() => api.addJobEvent({ applicationId: 0, ...form }))
-    if (r.ok) setForm(EMPTY_EVENT)
+    if (!ev.form.date) { showToast?.('日付を入力してください'); return }
+    if (!ev.form.label.trim()) { showToast?.('予定の名前を入力してください'); return }
+    const r = await act(() => api.addJobEvent({ applicationId: 0, ...ev.form }))
+    if (r.ok) ev.reset()
   }
   return (
     <>
@@ -44,23 +43,16 @@ export function StandaloneEvents({ items, act, busy, showToast }) {
       <div className="job-card">
         {items.length === 0 && <div className="caption">合同説明会・就活イベントなどはここに追加できます。</div>}
         {items.map((e) => (
-          <div key={e.id} className="job-event-row">
-            <span>{e.label || '予定'}｜{fmtSpan(e)} <ChoiceBadge choice={e.choice} /></span>
-            <button type="button" className="icon" aria-label="この予定を削除" onClick={() => act(() => api.deleteJobEvent(e.id))}>✕</button>
-          </div>
+          <EventRow key={e.id} e={e} fallback="予定" removeLabel="この予定を削除" onRemove={() => act(() => api.deleteJobEvent(e.id))} />
         ))}
         <div className="edit-row">
-          <input type="text" placeholder="例: 合同説明会（長野）" value={form.label} className="u-flex1" aria-label="予定の名前"
-                 onChange={set('label')} />
-          <ChoiceSelect value={form.choice} onChange={(v) => setForm((f) => ({ ...f, choice: v }))} />
+          <input type="text" placeholder="例: 合同説明会（長野）" value={ev.form.label} className="u-flex1" aria-label="予定の名前"
+                 onChange={ev.set('label')} />
+          <ChoiceSelect value={ev.form.choice} onChange={ev.setChoice} />
         </div>
         <div className="edit-row">
-          <input type="date" value={form.date} onChange={set('date')} aria-label="日付" />
-          <span>〜</span>
-          <input type="date" value={form.endDate} onChange={set('endDate')} aria-label="終了日" />
-          <input type="time" value={form.start} onChange={set('start')} aria-label="開始" />
-          <span>〜</span>
-          <input type="time" value={form.end} onChange={set('end')} aria-label="終了" />
+          <DateRange {...ev} />
+          <TimeRange {...ev} />
           <button type="button" className="small" onClick={add} disabled={busy}>＋ 追加</button>
         </div>
       </div>

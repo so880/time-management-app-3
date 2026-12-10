@@ -21,14 +21,12 @@ export function dueLabel(due, today) {
 // - forced：締切が近い（自動で必須）
 // - must：ほかに今日の必須にするもの（昨日までの残り・自分で足したもの）
 // - rest：必須にしないもの（締切がまだ先のルーレット項目など）
-// Notion の作業予定に今日が入っている項目（workIds の asg_id）は「今日やる予定のもの」に出すので、must・rest には入れない
-export function groupRows(rows, tomorrow, workIds = new Set()) {
+export function groupRows(rows, tomorrow) {
   const forced = []
   const must = []
   const rest = []
   for (const r of rows) {
     if (isForced(r, tomorrow)) forced.push(r)
-    else if (r.asg_id && workIds.has(r.asg_id)) continue
     else if (r.must) must.push(r)
     else rest.push(r)
   }
@@ -37,33 +35,3 @@ export function groupRows(rows, tomorrow, workIds = new Set()) {
 
 export const countMust = (rows, tomorrow) => rows.filter((r) => r.title.trim() && isMustRow(r, tomorrow)).length
 export const countRoulette = (rows) => rows.filter((r) => r.title.trim() && r.due).length
-
-// 作業予定の1件 w が今どうなっているか：{ row, on, forced }
-export function workState(rows, w, tomorrow) {
-  const row = rows.find((r) => r.asg_id === w.asg_id) ?? null
-  const forced = row ? isForced(row, tomorrow) : !!w.forced
-  return { row, forced, on: forced || !!row?.must }
-}
-
-// 作業予定の1件を必須に入れる／外す（新しい rows を返す）。
-// 行があればその必須を切り替え、無ければ足す（外すときは足した行を消す）。締切が近いものは変えない
-export function toggleWork(rows, w, on, tomorrow) {
-  const { row, forced } = workState(rows, w, tomorrow)
-  if (forced) return rows
-  if (row) {
-    if (!on && row.source === 'notion_work') return rows.filter((r) => r !== row)
-    return rows.map((r) => (r === row ? { ...r, must: on } : r))
-  }
-  if (!on) return rows
-  return [...rows, {
-    key: `w${w.asg_id}`, source: 'notion_work', title: w.title, tag: w.tag || '', due: w.due || '',
-    must: true, forced: false, asg_id: w.asg_id, notion: true, from_date: '',
-  }]
-}
-
-// 作業予定の期間・時刻の表示（「10:00〜11:30」「11/8〜11/12」「終日」）
-export function workWhen(w, fmtMD) {
-  if (!w.allday && w.start) return `${w.start}〜${w.end || ''}`
-  if (w.plan_start && w.plan_end && w.plan_start !== w.plan_end) return `${fmtMD(w.plan_start)}〜${fmtMD(w.plan_end)}`
-  return '終日'
-}

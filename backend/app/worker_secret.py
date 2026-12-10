@@ -12,7 +12,9 @@ import logging
 import secrets
 import threading
 
-from . import config
+from fastapi import HTTPException
+
+from . import config, remote_access
 
 logger = logging.getLogger(__name__)
 
@@ -48,3 +50,10 @@ def check(value: str | None) -> bool:
     if not cur or not value:
         return False
     return hmac.compare_digest(str(value).encode("utf-8"), cur.encode("utf-8"))
+
+
+def require_worker(request, local_detail: str = remote_access.LOCAL_ONLY_DETAIL) -> None:
+    """ワーカー（webcam_worker・pc_tracker）からの要求だけ（PC の中から、かつ合言葉が合うもの。違えば 403）"""
+    remote_access.require_local(request, local_detail)
+    if not check(request.headers.get(HEADER)):
+        raise HTTPException(status_code=403, detail="ワーカーの合言葉が違います")

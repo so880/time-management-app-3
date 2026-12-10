@@ -171,9 +171,9 @@ def test_deleted_in_notion_is_disabled_and_kept(db):
     b = _asg(db, PID[1])
     assert b.enabled is False and b.title == "B"                 # 行は残す（今日の必須から参照されている）
     assert "B" not in [t for t, *_ in roulette_pool_items(db)]
-    # Notion にまだある項目はアプリで消せない。消えた項目は消せる
-    with pytest.raises(HTTPException):
-        delete_assignment(_asg(db, PID[0]).id, db)
+    # Notion の取り込みは止めた（2026-12-03 依頼者の決定 6）ので、Notion にまだある項目もアプリで消せる（点検 7）
+    assert delete_assignment(_asg(db, PID[0]).id, db) == {"ok": True}
+    assert db.query(models.Assignment).filter_by(external_id=PID[0]).count() == 0
     _sync_tasks(db, [task(PID[0], "A"), task(PID[1], "B")])     # ごみ箱から戻した
     assert _asg(db, PID[1]).enabled is True
     _sync_tasks(db, [task(PID[0], "A"), task(PID[1], "B", kind="遊び")])   # 種類を遊びにした＝抽選から外す
@@ -455,13 +455,14 @@ def test_events_dedup_against_google_and_work_plan(db):
         ("夜行バス", "event", "23:00", "24:00")]
     nxt = (TODAY + timedelta(days=1)).isoformat()
     assert [(e["start"], e["end"]) for e in notion_sync.notion_events_for(db, nxt)] == [("00:00", "06:00")]
-    # 1日分のまとめ（今日タブ）にも入る
+    # 1日分のまとめ（今日タブ）には出さない（Notion の取り込みを止めた：2026-12-03 依頼者の決定 6。代わりにシートの予定）
     from app import life_calendar
-    assert [e["title"] for e in life_calendar.get_day(d, db)["notion"]] == ["レポート", "A社 面接", "夕食・風呂", "夜行バス"]
+    assert "notion" not in life_calendar.get_day(d, db)
 
 
-def test_day_setup_work_today(db):
-    """起動画面の「今日やる予定のもの」：作業予定（期間）に今日が入る Notion のやることだけ。選んで必須に入れられる"""
+def test_day_setup_work_today_rows(db):
+    """Notion の作業予定に今日が入るやること（work_today_rows。読むだけ）。
+    起動画面には出さない（Notion の取り込みを止めた：2026-12-03 依頼者の決定 6。day_setup_state の work_today は空）"""
     d = TODAY.isoformat()
     far = (TODAY + timedelta(days=10)).isoformat()
     tasks = [
@@ -474,7 +475,8 @@ def test_day_setup_work_today(db):
     notion_sync.apply_events(db, [], tasks)
     db.commit()
     st = todo_api.day_setup_state(db)
-    work = {w["title"]: w for w in st["work_today"]}
+    assert st["work_today"] == []
+    work = {w["title"]: w for w in todo_api.work_today_rows(db, d)}
     assert set(work) == {"AI面接", "ES", "期限なし"}            # 来週の作業予定は出さない
     assert work["AI面接"]["allday"] is True and work["AI面接"]["forced"] is False
     assert (work["ES"]["start"], work["ES"]["end"], work["ES"]["forced"]) == ("10:00", "11:00", True)
@@ -491,7 +493,7 @@ def test_day_setup_work_today(db):
     # 完了した項目は出さない
     _asg(db, PID[0]).progress = 100
     db.commit()
-    assert "AI面接" not in {w["title"] for w in todo_api.day_setup_state(db)["work_today"]}
+    assert "AI面接" not in {w["title"] for w in todo_api.work_today_rows(db, d)}
 
 
 # ---------- 抽選の重み ----------
@@ -499,10 +501,10 @@ def test_deadline_weight_formula():
     w = logic.deadline_weight
     assert [w(None), w(-3), w(0), w(1), w(2), w(6), w(7), w(30)] == [1, 3, 3, 3, 2, 2, 1, 1]
     assert logic.item_weight(True, 0) == 9 and logic.item_weight(True, None) == 3 and logic.item_weight(False, 4) == 2
-    pool = logic.get_pool({}, mock_exam_done=True, items=[("A", False, None), ("B", True, 0), ("C", False, -2)])
+    pool = logic.get_pool(mock_exam_done=True, items=[("A", False, None), ("B", True, 0), ("C", False, -2)])
     # 2段階（2026-11-08）：締め切りの段階（期限切れ〜7日後）があれば期限なしの A は出ない。段階の中は従来の重み
     assert (pool.count("A"), pool.count("B"), pool.count("C")) == (0, 9, 3)
-    assert logic.get_pool({}, mock_exam_done=True, items=[("X", True)]).count("X") == 3   # 従来の形も使える
+    assert logic.get_pool(mock_exam_done=True, items=[("X", True)]).count("X") == 3   # 従来の形も使える
 
 
 def test_pool_keeps_overdue_and_marks_it(db):

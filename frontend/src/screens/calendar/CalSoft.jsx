@@ -42,10 +42,10 @@ function DayAgenda({ ctx, addRef, onAdd }) {
       {items.length > 0 && (
         <Group>
           {items.map((it) => (
-            <Row key={it.kind + it.id} className={'csf-item' + (it.cancelled ? ' is-cancel' : '') + ((it.kind === 'event' || it.kind === 'notion') && it.done ? ' is-done' : '')}
+            <Row key={it.kind + it.id} className={'csf-item' + (it.cancelled ? ' is-cancel' : '') + (it.kind === 'event' && it.done ? ' is-done' : '')}
                  lead={<span className="csf-time">{it.start || '終日'}<span>{it.start ? it.end : ''}</span></span>}
                  title={it.title}
-                 sub={[agendaLabel(it), it.kind === 'notion' ? it.notionKind : '', it.room,
+                 sub={[agendaLabel(it), it.kind === 'sheet' && it.place ? it.place : '', it.room,
                    it.kind === 'google' ? it.location : '', it.note, it.cancelled ? '休講' : ''].filter(Boolean).join('・')}
                  right={it.kind === 'event' && <>
                    <Check checked={it.done} label={`${it.title} を完了`} onChange={(e) => toggleEventDone(it, e.target.checked)} />
@@ -223,7 +223,7 @@ function ImportantDay({ ctx, addRef, onAdd }) {
           {imp.map((x) => (
             <Row key={x.key} className={'csf-imp-row' + (x.done ? ' is-done' : '')}
                  lead={<span className="csf-imp-type" style={{ '--k': IMP[x.type].color }}><i />{IMP[x.type].label}</span>}
-                 title={x.title} sub={[x.time, x.tag, x.src === 'notion' ? 'Notion' : ''].filter(Boolean).join('・') || null}
+                 title={x.title} sub={[x.time, x.tag, x.src === 'sheet' ? 'シート' : ''].filter(Boolean).join('・') || null}
                  right={x.done ? <Capsule tone="green">済</Capsule> : null} />
           ))}
         </Group>

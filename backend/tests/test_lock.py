@@ -100,7 +100,8 @@ def test_habit_cannot_be_checked_manually(db):
     from app import todo_api
     h = models.TodoItem(kind="habit", title="英語", weekdays="0,1,2,3,4,5,6", start="08:00", end="08:30",
                         enabled=True, created="2026-01-01 00:00:00")
-    db.add(h); db.commit()
+    db.add(h)
+    db.commit()
     with pytest.raises(HTTPException) as e:
         todo_api.check_item(todo_api.CheckBody(item_id=h.id, done=True, level="full"), db)
     assert e.value.status_code == 423

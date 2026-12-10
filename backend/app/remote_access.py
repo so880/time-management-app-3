@@ -25,6 +25,8 @@ import time
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
+from fastapi import HTTPException
+
 from . import crud
 from .database import SessionLocal
 
@@ -174,3 +176,12 @@ def check(method: str, path: str, host_header: str, headers: Mapping, cfg: dict 
 def request_is_remote(request) -> bool:
     """FastAPI の Request から is_remote（API の中で「遠くからなら狭くする」ときに使う）"""
     return is_remote(request.headers.get("host", ""), request.headers)
+
+
+LOCAL_ONLY_DETAIL = "PC の中からだけ使えます（スマホからは使えません）"
+
+
+def require_local(request, detail: str = LOCAL_ONLY_DETAIL) -> None:
+    """PC の中からの要求だけ（スマホ・Tailscale 経由は 403。入口の remote_guard を通った本人の要求も断る）"""
+    if request_is_remote(request):
+        raise HTTPException(status_code=403, detail=detail)

@@ -13,11 +13,13 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import clock, config, crud, life_assignments, life_events, life_schedule, remote_access, schemas, widget_api
+from . import (clock, config, crud, life_assignments, life_days, life_events, models, remote_access, schemas,
+               sessions, widget_api)
 from .database import get_db
-from .services import gate, google_events, habit_options, quota
+from .services import autotimer, gate, habit_options, quota, sheet_view
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -36,11 +38,6 @@ class RemoteConfigBody(BaseModel):
     enabled: bool = False
     host: str = ""            # PC の Tailscale の名前（例 desktop-abc.tail1234.ts.net）
     allowed_login: str = ""   # 使ってよい Tailscale のアカウント（例 someone@gmail.com）
-
-
-def _deny_remote(request: Request) -> None:
-    if remote_access.request_is_remote(request):
-        raise HTTPException(status_code=403, detail="スマホからはこの設定を変えられません（PC で操作してください）")
 
 
 @router.get("/api/remote/info")
@@ -66,7 +63,7 @@ def remote_info(request: Request, detect: bool = False, db: Session = Depends(ge
 def set_config(body: RemoteConfigBody, request: Request, db: Session = Depends(get_db)):
     """スマホからの接続の設定。オフにするのはいつでも。オンにする・名前・アカウントを変えるのは、
     制限中（ノルマ・勉強目標が未達成、またはゲームの時間帯の外）は 423（ほかの制限の設定と同じ決まり）"""
-    _deny_remote(request)
+    remote_access.require_local(request, "スマホからはこの設定を変えられません（PC で操作してください）")
     host = remote_access.normalize_host(body.host)
     login = remote_access.normalize_login(body.allowed_login)
     if host and not HOST_RE.match(host):
@@ -93,16 +90,21 @@ def set_config(body: RemoteConfigBody, request: Request, db: Session = Depends(g
 def _schedule_today(db: Session, day: str) -> list[dict]:
     """今日の予定（時間割・単発の予定・Google の予定）を時刻順に。習慣は「急ぎ」の側に出すのでここには入れない"""
     out = []
-    for b in life_schedule.blocks_for(db, day):
+    for b in life_days.blocks_for(db, day):
         if not b.get("cancelled") and b.get("enabled", True):
             out.append({"start": b["start"], "end": b["end"], "title": b["title"], "kind": "時間割",
                         "note": b.get("room") or ""})
     for e in life_events.list_events(day, db):
         out.append({"start": e["start"], "end": e["end"], "title": e["title"], "kind": "予定",
                     "note": e.get("note") or "", "done": e.get("done", False)})
-    for g in google_events.google_events_for(db, day):
+    google, sheet = sheet_view.calendar_for(db, day)   # シートから写した Google の予定は除く（2026-12-03）
+    for g in google:
         out.append({"start": "" if g["allday"] else g["start"], "end": "" if g["allday"] else g["end"],
                     "title": g["title"], "kind": "Google", "note": g.get("location") or "", "allday": g["allday"]})
+    for s in sheet:
+        out.append({"start": "" if s["allday"] else s["start"], "end": "" if s["allday"] else s["end"],
+                    "title": ("締切：" if s["kind"] == "due" else "") + s["title"], "kind": "シート",
+                    "note": s.get("place") or "", "allday": s["allday"]})
     out.sort(key=lambda x: (x["start"] != "", x["start"]))   # 終日 → 時刻順
     return out
 
@@ -134,6 +136,19 @@ def _quick_tasks(db: Session, day: str) -> list[str]:
     return out
 
 
+def _last_record(db: Session, day: str) -> dict | None:
+    """今日の最後の PC の記録（iPhone のタイマーの取り込みを除く）。止めたあとスマホに「計測 ○分／数えた ○分」を出す。
+    数えた分が NULL の古い記録は計測した分のまま"""
+    row = db.execute(select(models.ActivityLog)
+                     .where(models.ActivityLog.date.like(f"{day}%"), models.ActivityLog.bgm != sessions.PHONE_BGM,
+                            models.ActivityLog.minutes > 0)
+                     .order_by(models.ActivityLog.id.desc()).limit(1)).scalar_one_or_none()
+    if row is None:
+        return None
+    credited = row.minutes if row.credited_minutes is None else row.credited_minutes
+    return {"task": row.content, "minutes": int(row.minutes), "credited": int(credited), "at": row.date[11:16]}
+
+
 def _sleep_view(db: Session, day: str) -> dict:
     log = crud.get_setting(db, SLEEP_LOG_KEY) or {}
     if not isinstance(log, dict):
@@ -162,6 +177,9 @@ def remote_summary(db: Session = Depends(get_db)):
         "schedule": _schedule_today(db, day),
         "sleep": _sleep_view(db, day),
         "quick": _quick_tasks(db, day),
+        # 止めた結果（計測した分・数えた分）と、PC で答えるまで数えない自動の計測の数（答えは PC の中からだけ）
+        "last_record": _last_record(db, day),
+        "auto_pending": autotimer.pending_count(day),
     }
 
 
@@ -176,7 +194,7 @@ def remote_start(body: schemas.WidgetStart, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail="task を指定してください")
     if quota.strip_phone_prefix(task) in _gate_habit_titles(db, clock.today_str()):
         raise HTTPException(status_code=423, detail=f"「{task}」は習慣なので、PC の前で始めてください（スマホからは始められません）")
-    return widget_api.widget_start(schemas.WidgetStart(task=task))
+    return widget_api.widget_start(schemas.WidgetStart(task=task), db)
 
 
 # ---------- 起床・就寝 ----------

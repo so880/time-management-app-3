@@ -8,7 +8,7 @@ import * as api from '../../api.js'
 import { requestNotifyPermission } from '../../lib/notify.js'
 import { gameWindowText } from '../../lib/constants.js'
 import { DAY_NAMES } from '../../lib/format.js'
-import { errorText, runAction } from '../../lib/useAsyncAction.js'
+import { runAction } from '../../lib/useAsyncAction.js'
 import HabitsSoft from './HabitsSoft.jsx'
 import { confirmDialog } from '../../lib/confirm.js'
 
@@ -54,10 +54,7 @@ function GateSettings({ showToast }) {
       <div className="edit-row">
         <label>
           <input type="checkbox" checked={gate.enabled}
-                 onChange={async (e) => {
-                   try { setGate(await api.setGateConfig({ enabled: e.target.checked })) }
-                   catch (err) { showToast(errorText(err)) }
-                 }} />
+                 onChange={(e) => runAction(showToast, async () => setGate(await api.setGateConfig({ enabled: e.target.checked })))} />
           サイト制限を使う
         </label>
       </div>
@@ -66,10 +63,7 @@ function GateSettings({ showToast }) {
       <div className="job-chip-row">
         {gate.keywords.map((k) => (
           <button key={k} type="button" className="sort-chip"
-                  onClick={async () => {
-                    try { setGate(await api.setGateConfig({ keywords: gate.keywords.filter((x) => x !== k) })) }
-                    catch (e) { showToast(errorText(e)) }
-                  }}>{k} ✕</button>
+                  onClick={() => runAction(showToast, async () => setGate(await api.setGateConfig({ keywords: gate.keywords.filter((x) => x !== k) })))}>{k} ✕</button>
         ))}
       </div>
       <div className="edit-row">
@@ -77,10 +71,10 @@ function GateSettings({ showToast }) {
                onChange={(e) => setKw(e.target.value)} />
         <button type="button" className="small" onClick={async () => {
           if (!kw.trim()) return
-          try {
+          await runAction(showToast, async () => {
             setGate(await api.setGateConfig({ keywords: [...gate.keywords, kw.trim()] }))
             setKw('')
-          } catch (e) { showToast(errorText(e)) }
+          })
         }}>＋ 追加</button>
       </div>
 
@@ -93,13 +87,10 @@ function GateSettings({ showToast }) {
                   placeholder={'就活の返信・回答の未処理をゼロにする\n当日締切のES・申請の提出\n面接・面談の前日準備'} />
       </div>
       <div className="edit-row">
-        <button type="button" className="small" onClick={async () => {
-          try {
-            await api.replaceMust(reqText)
-            showToast('今日の必須を差し替えました 🔴')
-            load()
-          } catch (e) { showToast(errorText(e)) }
-        }}>🔴 今日の必須を差し替え</button>
+        <button type="button" className="small" onClick={() => runAction(showToast, async () => {
+          await api.replaceMust(reqText)
+          load()
+        }, '今日の必須を差し替えました 🔴')}>🔴 今日の必須を差し替え</button>
       </div>
       <div className="caption">📅 週単位・不定期タスク（1行に「タイトル,日数」。0=不定期。記録のみで解放条件には入らない）</div>
       <div className="edit-row">
@@ -112,14 +103,11 @@ function GateSettings({ showToast }) {
                onChange={(e) => setKbText(e.target.value)} className="u-flex1" />
       </div>
       <div className="edit-row">
-        <button type="button" className="small" onClick={async () => {
-          try {
-            setGate(await api.setGateConfig({
-              periodic: parsePeriodic(periodicText), keyboardWeekly: kbText,
-            }))
-            showToast('週単位タスク・今週の3つを保存しました 🔒')
-          } catch (e) { showToast(errorText(e)) }
-        }}>💾 週単位・今週の3つを保存</button>
+        <button type="button" className="small" onClick={() => runAction(showToast, async () => {
+          setGate(await api.setGateConfig({
+            periodic: parsePeriodic(periodicText), keyboardWeekly: kbText,
+          }))
+        }, '週単位タスク・今週の3つを保存しました 🔒')}>💾 週単位・今週の3つを保存</button>
       </div>
     </details>
   )
@@ -173,12 +161,11 @@ function HabitPanel({ settings, onSettingsChange, showToast, part = 'habits' }) 
 
   const add = useCallback(async (e) => {
     e.preventDefault()
-    try {
+    await runAction(showToast, async () => {
       await api.addHabit(form)
       setForm({ title: '', start: form.start, end: form.end, weekdays: [] })
       reload()
-      showToast('習慣を登録しました 🔁（時間割・カレンダーにも反映）')
-    } catch (err) { showToast(errorText(err)) }
+    }, '習慣を登録しました 🔁（時間割・カレンダーにも反映）')
   }, [form, reload, showToast])
 
   const todays = useMemo(() => habits.filter((h) => h.dueToday), [habits])
@@ -186,10 +173,10 @@ function HabitPanel({ settings, onSettingsChange, showToast, part = 'habits' }) 
   // 削除（確認つき。制限中は本体が 423 で断るので理由を見せる）・最小単位の保存
   const removeHabit = useCallback(async (h) => {
     if (!await confirmDialog(`習慣「${h.title}」を削除しますか？（時間割からも消えます）`)) return
-    try {
+    await runAction(showToast, async () => {
       await api.deleteHabit(h.title)
       reload()
-    } catch (e) { showToast(errorText(e)) }
+    })
   }, [reload, showToast])
   const saveMinAction = useCallback((h, value) => {
     if (value.trim() === (h.minAction || '')) return

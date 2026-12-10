@@ -16,7 +16,9 @@ import { activeAssignments } from '../../lib/assignments.js'
 import { runAction, useAsyncAction } from '../../lib/useAsyncAction.js'
 import { dismissStopNotice, refreshWidgetStatus, stripPhone, isFromPhone, useLiveSeconds, useStopNotice, useWidgetStatus } from '../../lib/widgetStatus.js'
 import { gateProgress } from './unlockConds.js'
+import { streakOf, studyDaysIn } from '../../lib/studyDays.js'
 import { isHabitFull } from '../../lib/habitLevel.js'
+import { lastStopView, liveCounts, todayCountedMin, useTimerLive } from '../../lib/timerLive.js'
 
 const LEAVE_MS = 450  // 完了にした行が縮んで消えるまで、一覧の読み直しを待つ時間
 
@@ -52,12 +54,18 @@ export function useHomeTodo({ gate, refreshTodo, showToast }) {
 // ---- 小窓のタイマー ----
 // 生存確認＋計測中の状態（アプリ全体で 1 つの読み込み：lib/widgetStatus.js。見えている間 1 秒ごと）
 // 経過の秒の表示は LiveClock（wst を渡す）。ここでは「今日の勉強」に足す分だけを、分の境目で数え直す
+// 足すのは計測中の「数える分」（席にいた時間。本体の /api/timer/live。2026-12-01）：計測した分で増えて
+// 止めると下がる、を無くす。試運転・在席判定オフの日は計測した分＝数える分（lib/timerLive.js）
 export function useHomeTimer({ showToast, refreshTodo }) {
   const wst = useWidgetStatus()
   // 止めた直後の「止めました」／小窓で何をやったか選んでいる途中（null か { task, awaiting }）
   const stopped = useStopNotice()
-  const liveMin = Math.floor(useLiveSeconds(wst, 60) / 60)
+  const liveSec = useLiveSeconds(wst, 60)
+  const liveMin = Math.floor(liveSec / 60)
   const running = !!wst?.running
+  const live = useTimerLive(running)
+  // 計測中の数（計測 ○分／数えた ○分・いま数えているか）。分の境目と本体の値が変わったときだけ作り直す
+  const counts = useMemo(() => liveCounts(live, liveSec, Date.now()), [live, liveSec])
   const task = running ? wst.task : ''
   // 習慣をタイマー（小窓）で始める。規定時間で自動完了になる
   const start = useCallback((x) => runAction(showToast, () => api.startWidgetTimer(x.title),
@@ -73,20 +81,27 @@ export function useHomeTimer({ showToast, refreshTodo }) {
     setTimeout(refreshWidgetStatus, 3000)
   }, '', '小窓の起動に失敗しました'), [showToast])
   const alive = wst ? !!wst.alive : true
+  // 本体が手のタイマーを止めた（席を離れた等）：理由と時刻・計測と数えた分・「続きから始める」（2026-12-01）。閉じたら出さない
+  const [dismissedStop, setDismissedStop] = useState(null)
+  const last = !running && wst?.last_stop && wst.last_stop.noted_at !== dismissedStop ? wst.last_stop : null
+  const lastStop = useMemo(() => (last ? { ...last, view: lastStopView(last) } : null), [last])
+  const dismissLastStop = useCallback(() => setDismissedStop(wst?.last_stop?.noted_at ?? null), [wst])
+  const resume = useCallback((t) => runAction(showToast, () => api.startWidgetTimer(t), '小窓で続きから始めました ⏱'), [showToast])
   return useMemo(() => ({
-    wst, alive, live: running, liveMin,
+    wst, alive, live: running, liveMin, counts, lastStop, dismissLastStop, resume,
     liveTask: stripPhone(task), fromPhone: isFromPhone(task),
     auto: running && !!wst?.auto,   // 自動のタイマーが計測中（止めたあと何をしていたか答える）
     start, stop, show, stopped: stripPhoneNotice(stopped), dismissStopped: dismissStopNotice,
-  }), [wst, alive, running, liveMin, task, start, stop, show, stopped])
+  }), [wst, alive, running, liveMin, counts, lastStop, dismissLastStop, resume, task, start, stop, show, stopped])
 }
 
 function stripPhoneNotice(n) {
   return n ? { ...n, task: stripPhone(n.task) } : null
 }
 
-// ---- ルーレットと「自分で選んで始める」 ----
-// お題は { cat: '勉強' | '気分転換', task: 名前 } で持つ（表示の文字列から読み取らない）
+// ---- ルーレット（ホームの「次の1つ」）と「自分で選んで始める」 ----
+// お題は { cat: '勉強' | '気分転換', task: 名前, sheetId: シートの行の ID } で持つ（表示の文字列から読み取らない）
+// 候補の段（今日の必須 → 締め切りが近いもの → 今週 → 先のもの → 締め切りなし）は本体が決める（GET /api/roulette/pool）
 export function useHomeRoulette({ state, onStateChange, showToast }) {
   // 実行中は押しても 2 回目は動かない。失敗は「⚠️ 理由」（useAsyncAction）
   const [run, busy] = useAsyncAction(showToast)
@@ -94,18 +109,31 @@ export function useHomeRoulette({ state, onStateChange, showToast }) {
   const [pickOpen, setPickOpen] = useState(false)
   const [pickLists, setPickLists] = useState(null)
   const [pickFree, setPickFree] = useState('')
+  const [pool, setPool] = useState(null)
+  // いまの段と候補（1分ごと・やることやシートが変わったら読み直す）。裏の読み込みなので失敗は知らせない
+  usePolling((isAlive) => {
+    api.getRoulettePool().then((p) => { if (isAlive()) setPool(p) }).catch(() => {})
+  }, 60000, [state.rolled_options], { refreshOn: ['fc-todo-changed', 'fc-sheet-changed', 'fc-widget-changed'] })
 
   const roll = useCallback(() => run(async () => {
-    await api.rollRoulette()
+    const r = await api.rollRoulette()
+    if (r?.pool) setPool(r.pool)
     const st = await api.getState()
-    setSelected(st.rolled_options ? { cat: '勉強', task: st.rolled_options['勉強'] } : null)
+    const ro = st.rolled_options
+    setSelected(ro ? { cat: '勉強', task: ro['勉強'], sheetId: ro.sheet_task_id || '' } : null)
     onStateChange(st)
   }), [run, onStateChange])
   const start = useCallback(() => {
     if (!selected) return
     ensureNotifyPermission()
-    run(async () => onStateChange(await api.chooseTask(selected.cat, selected.task)))
+    run(async () => onStateChange(await api.chooseTask(selected.cat, selected.task, selected.cat === '勉強' ? selected.sheetId : '')))
   }, [run, selected, onStateChange])
+  // 選んだお題でそのまま集中モードを始める（ホームの「次の1つ」の「始める」。c は choices の1つ）
+  const startChoice = useCallback((c) => {
+    if (!c?.task) return
+    ensureNotifyPermission()
+    run(async () => onStateChange(await api.chooseTask(c.cat, c.task, c.cat === '勉強' ? c.sheetId : '')))
+  }, [run, onStateChange])
   const openPick = useCallback(async () => {
     setPickOpen(true)
     setPickLists(null)
@@ -129,17 +157,22 @@ export function useHomeRoulette({ state, onStateChange, showToast }) {
     })
   }, [run, onStateChange])
   const closePick = useCallback(() => setPickOpen(false), [])
+  // 席を離れて止めた集中モードを、同じ項目で続きから始める（新しい計測。止まっていた間は数えない）
+  const resumeFocus = useCallback((cat, task) => {
+    ensureNotifyPermission()
+    run(async () => onStateChange(await api.chooseTask(cat || '勉強', task)))
+  }, [run, onStateChange])
 
   const ro = state.rolled_options
   const studyOnly = !!(state.last_was_refresh || state.force_study_only)
   const choices = useMemo(() => (ro
-    ? [{ cat: '勉強', task: ro['勉強'] }, ...(!studyOnly ? [{ cat: '気分転換', task: ro['気分転換'] }] : [])]
+    ? [{ cat: '勉強', task: ro['勉強'], sheetId: ro.sheet_task_id || '' }, ...(!studyOnly ? [{ cat: '気分転換', task: ro['気分転換'] }] : [])]
     : []), [ro, studyOnly])
   const pick = useMemo(() => ({
     open: pickOpen, close: closePick, lists: pickLists, free: pickFree, setFree: setPickFree, openPick, startPicked,
   }), [pickOpen, closePick, pickLists, pickFree, openPick, startPicked])
-  return useMemo(() => ({ busy, ro, roll, start, selected, setSelected, choices, pick }),
-    [busy, ro, roll, start, selected, choices, pick])
+  return useMemo(() => ({ busy, ro, roll, start, startChoice, selected, setSelected, choices, pick, resumeFocus, pool }),
+    [busy, ro, roll, start, startChoice, selected, choices, pick, resumeFocus, pool])
 }
 
 // 目標（分）→ ステッパーの時間・分（時間は 16 まで、分は 15 分刻み）
@@ -147,7 +180,7 @@ const targetH = (v) => Math.min(Math.floor(v / 60), 16)
 const targetM = (v) => Math.min(Math.round((v % 60) / 15) * 15, 45)
 
 // ---- 勉強の目標・今日・今週・推移 ----
-export function useHomeStudy({ state, logs, settings, onStateChange, showToast, gate, brief, liveMin, resetTick, today }) {
+export function useHomeStudy({ state, logs, settings, onStateChange, showToast, gate, brief, counts, resetTick, today }) {
   const [h, setH] = useState(() => targetH(state.target_value))
   const [m, setM] = useState(() => targetM(state.target_value))
   // 本体の目標が変わったら（別のタブ・小窓・日付の切り替え）ステッパーも合わせる（前回の値から state を合わせる書き方）
@@ -171,36 +204,44 @@ export function useHomeStudy({ state, logs, settings, onStateChange, showToast, 
   }, 120000, [resetTick], { refreshOn: ['fc-todo-changed'] })
 
   const target = state.target_locked ? state.target_value : Math.max(30, h * 60 + m)
-  const todayMin = state.study_time_total + liveMin
+  // 今日の勉強＝数える分（席にいた時間）。解除の条件・ほかの情報・最近の推移と同じ出どころ（本体の credited）
+  const todayMin = todayCountedMin(state.study_time_total, counts)
+  // 計測した分（副の数字）：記録済みの計測した分＋計測中の今日の分
+  const todayMeasuredMin = (state.study_measured_total ?? state.study_time_total) + (counts && !counts.auto ? counts.measuredToday : 0)
   const lockTarget = useCallback(() => runAction(showToast, async () => {
     onStateChange(await api.patchState({ target_value: Math.max(30, h * 60 + m), target_locked: true }))
   }), [showToast, onStateChange, h, m])
 
-  // 今週（直近7日）の勉強と連続日数
+  // 今週（直近7日）の勉強と、直近28日で勉強した日数・連続日数。どの日も数える分（席にいた時間。記録の「数える分」）で数え、
+  // 計測した分は副の数字（measured）。今日は本体の今日の合計（state）を使う
   const week = useMemo(() => {
     const studyPerDay = {}
+    const measuredPerDay = {}
     for (const log of logs ?? []) {
       const ds = String(log['日付'] ?? '').slice(0, 10)
       if (!ds || !String(log['カテゴリ'] ?? '').includes('勉強')) continue
-      studyPerDay[ds] = (studyPerDay[ds] ?? 0) + (parseInt(log['経過時間(分)'], 10) || 0)
+      const measured = parseInt(log['経過時間(分)'], 10) || 0
+      const counted = log['数える分'] == null ? measured : (parseInt(log['数える分'], 10) || 0)
+      studyPerDay[ds] = (studyPerDay[ds] ?? 0) + counted
+      measuredPerDay[ds] = (measuredPerDay[ds] ?? 0) + measured
     }
     const minutesOf = (key) => (key === today ? state.study_time_total : (studyPerDay[key] ?? 0))
+    const measuredOf = (key) => (key === today ? (state.study_measured_total ?? state.study_time_total) : (measuredPerDay[key] ?? 0))
     const base = new Date(today + 'T00:00:00')
     const weekDays = []
     for (let i = 6; i >= 0; i--) {
       const d = addDays(base, -i)
       const key = ymd(d)
-      weekDays.push({ key, label: weekdayJa(d), min: minutesOf(key), isToday: i === 0 })
+      weekDays.push({ key, label: weekdayJa(d), min: minutesOf(key), measured: measuredOf(key), isToday: i === 0 })
     }
-    let streak = 0
-    let d = base
-    if (minutesOf(ymd(d)) <= 0) d = addDays(d, -1)
-    while (minutesOf(ymd(d)) > 0) { streak++; d = addDays(d, -1) }
+    // 続いた日数は副に、主は「直近28日で ○日」（1日抜けても 0 に戻らない数。2026-12-07 依頼者の決定 7）
+    const streak = streakOf(minutesOf, today)
+    const recentDays = studyDaysIn(minutesOf, today)
     return {
-      weekDays, streak,
+      weekDays, streak, recentDays,
       weekMax: Math.max(...weekDays.map((x) => x.min), 1), weekTotal: weekDays.reduce((a, x) => a + x.min, 0),
     }
-  }, [logs, today, state.study_time_total])
+  }, [logs, today, state.study_time_total, state.study_measured_total])
 
   // 消化率（ほかの情報の「消化率」）。必須・習慣の数は gateProgress（解除の条件と同じ数え方）
   const bars = useMemo(() => {
@@ -217,9 +258,9 @@ export function useHomeStudy({ state, logs, settings, onStateChange, showToast, 
   const goals = settings.goals
   const refreshMin = state.refresh_time_total
   return useMemo(() => ({
-    h, m, setH, setM, target, targetLocked, todayMin, lockTarget,
+    h, m, setH, setM, target, targetLocked, todayMin, todayMeasuredMin, lockTarget,
     ...week, bars, recent, dayRates, presence, goals: goals ?? [], refreshMin,
-  }), [h, m, target, targetLocked, todayMin, lockTarget, week, bars, recent, dayRates, presence, goals, refreshMin])
+  }), [h, m, target, targetLocked, todayMin, todayMeasuredMin, lockTarget, week, bars, recent, dayRates, presence, goals, refreshMin])
 }
 
 // ---- 今日の予定を足す ----

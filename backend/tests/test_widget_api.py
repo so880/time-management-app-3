@@ -127,12 +127,29 @@ def test_app_stop_shows_stopped_immediately(running_client):
     assert running_client.post("/api/widget/stop").json()["ok"] is True
     r = running_client.get("/api/widget/status").json()
     assert r["running"] is False and r["stopping"] is True and r["elapsed_sec"] == 0 and r["started_at"] is None
-    assert widget_api.pc_timer_state() == {"running": False}     # スマホにも止まったと見せる
+    assert widget_api.pc_timer_state()["running"] is False       # スマホにも止まったと見せる
     assert W.measuring() is True                                 # 本当の状態は小窓の知らせまで計測中
     assert running_client.get("/api/widget/command").json() == {"stop": True}
     running_client.post("/api/widget/state", json={"running": False, "sent_at": time.time()})
     r = running_client.get("/api/widget/status").json()
     assert r["running"] is False and r["stopping"] is False and W.stop_requested_at is None
+
+
+def test_app_stop_of_auto_timer_shows_stopped_immediately(running_client):
+    """自動の計測（小窓が auto の番号つきで計測中）をアプリから止めたときも、小窓が指示を受け取る前から
+    status は止まった表示（自動の印も消える）。小窓へは自動の計測にも効く ふつうの stop が届く"""
+    running_client.post("/api/widget/ping", json={"running": True, "task": "", "auto": "auto-1", "features": ["auto"],
+                                                  "elapsed_sec": 600, "started_at": time.time() - 600})
+    r = running_client.get("/api/widget/status").json()
+    assert r["running"] is True and r["auto"] is True
+    assert running_client.post("/api/widget/stop").json()["ok"] is True
+    r = running_client.get("/api/widget/status").json()
+    assert r["running"] is False and r["stopping"] is True and r["auto"] is False and r["started_at"] is None
+    assert running_client.get("/api/widget/command").json() == {"stop": True}
+    # 遅れて届いた計測中の ping（止める前に作られたもの）でも、止まった表示は戻らない
+    running_client.post("/api/widget/ping", json={"running": True, "auto": "auto-1", "features": ["auto"],
+                                                  "elapsed_sec": 601, "started_at": time.time() - 601})
+    assert running_client.get("/api/widget/status").json()["running"] is False
 
 
 def test_stop_request_expires_if_widget_never_stops(running_client, monkeypatch):

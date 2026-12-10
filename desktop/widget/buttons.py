@@ -129,3 +129,34 @@ class TaskPill(FaceButton):
             d = -1 if self.open else 1
             p.drawPolyline(QPolygonF([QPointF(cx - 4 * k, cy - 2 * k * d), QPointF(cx, cy + 2 * k * d),
                                       QPointF(cx + 4 * k, cy - 2 * k * d)]))
+
+
+class TiredButton(FaceButton):
+    """「疲れた」の小さなカプセル（計測中だけ面に出す。押したあとしばらくは「取り消す」。2026-12-03）。
+    形・色はタスクのカプセルと同じ（面の上の押せる部分の塗り）"""
+
+    def __init__(self, parent=None, tip=""):
+        super().__init__(parent, tip)
+        self.text = ""
+
+    def set_text(self, text):
+        if text != self.text:
+            self.text = text
+            self.update()
+
+    @staticmethod
+    def need_width(labels, h=28.0):
+        """どの文でも同じ幅（押したあと幅が変わらない）。基準の大きさ"""
+        k = h / 28.0
+        return max(text_width(ui_font(max(9, round(12 * k)), True), t) for t in labels) + 20 * k
+
+    def paintEvent(self, _e):
+        p = new_painter(self)
+        r = QRectF(self.rect())
+        k = r.height() / 28.0
+        p.setPen(Qt.NoPen)
+        p.setBrush(FACE_FILL_HOVER if self.underMouse() else FACE_FILL)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        f = ui_font(max(9, round(12 * k)), True)
+        tw = text_width(f, self.text)
+        draw_text(p, (r.width() - tw) / 2, r.height() / 2, self.text, f, TEXT, max_w=r.width() - 8 * k)

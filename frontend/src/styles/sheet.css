@@ -1,0 +1,56 @@
+/* シート（Google スプレッドシート）のやること・疲れた の見た目（2026-12-03 第2段階）
+   ホームの「締め切り」（シートの締め切りが近いもの）・その他 › やること・完了のシート・問いの札・その他 › 疲れた・起動時の画面の読むだけの一覧 */
+
+/* ---- ホーム：シートの行（2026-12-07 からは home-next.css の締め切りの面。ここは残りの共通の部品） ---- */
+.hds-row.is-sheet .hds-row-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.sht-bar { display: inline-block; width: 72px; height: 4px; border-radius: 2px; background: var(--fill-2); overflow: hidden; vertical-align: middle; }
+.sht-bar i { display: block; height: 100%; background: var(--tl-sheet); border-radius: 2px; }
+.sht-acts { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.home.hm.hd button.hds-pill.sht-done { padding: 0; width: 32px; justify-content: center; }
+.hds-row.is-sheet.is-urgent .hds-row-sub { color: var(--c-orange); }
+.home.hm.hd.hd-soft.read-b button.hds-fold.sht-need { color: var(--c-orange); }
+
+/* ---- 問いの札：その他の画面（.sft の下）でも同じ形のボタン ---- */
+.sft button.auto-pend-btn { border: none; border-radius: var(--r-button); padding: 6px 12px; background: var(--fill-2); color: var(--label); font-size: var(--fs-footnote); cursor: pointer; }
+.sft button.auto-pend-btn.primary { background: var(--tint); color: var(--tint-fg); font-weight: 600; }
+.sft button.auto-pend-btn:disabled { opacity: 0.5; cursor: default; }
+.sft .auto-pend { background: var(--row-bg); border-radius: var(--r-group); padding: var(--sp-3) var(--sp-4); margin: 0 0 var(--sp-4); }
+.sheet-ask-text { color: var(--label); font-size: var(--fs-subhead); }
+
+/* ---- その他 › やること ---- */
+.sheet-page { display: flex; flex-direction: column; gap: var(--sp-2); padding-bottom: var(--sp-6); }
+.sht-row-acts { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--sp-1); }
+/* スマホの幅：選択肢を縦に積んで、名前の幅を残す */
+@media (max-width: 520px) {
+  .sheet-page .sht-row-acts { flex-direction: column; align-items: stretch; }
+}
+.sht-item .sft-row-title { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.sht-item.is-done .sft-row-title { color: var(--label-2); }
+.sht-item.is-urgent .sft-row-sub { color: var(--c-orange); }
+.sht-item > .sft-note { padding: 0 var(--sp-4) var(--sp-3); margin: 0; font-size: var(--fs-footnote); }
+.sht-item + .sht-item { border-top: 1px solid var(--separator); }
+.sht-select { max-width: 12em; height: 30px; font-size: var(--fs-footnote); }
+.sht-memo { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); align-items: flex-end; }
+.sht-memo textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+
+/* ---- 完了のシート ---- */
+.shc { display: flex; flex-direction: column; gap: var(--sp-3); }
+.shc-name { margin: 0; font-size: var(--fs-headline); font-weight: 600; color: var(--label); }
+.shc-field { display: flex; align-items: center; gap: var(--sp-3); color: var(--label-2); font-size: var(--fs-subhead); }
+.shc-field input { width: 8em; }
+.shc-field.is-col { flex-direction: column; align-items: stretch; }
+.shc-field textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.shc-acts { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+.sft .sft-note.shc-err { color: var(--c-red); }
+
+/* ---- 疲れた（集中モードのボタン・その他 › 疲れた） ---- */
+.fatigue { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+.fatigue-note { font-size: 13px; opacity: 0.85; }
+.fatigue-page { display: flex; flex-direction: column; gap: var(--sp-3); padding-bottom: var(--sp-6); }
+.fatigue-hours { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; align-items: end; height: 96px; padding: var(--sp-3) var(--sp-4) 22px; }
+.fatigue-hour { position: relative; height: 100%; display: flex; align-items: flex-end; }
+.fatigue-hour i { display: block; width: 100%; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--c-orange); }
+.fatigue-hour em { position: absolute; bottom: -18px; left: 50%; transform: translateX(-50%); font-style: normal; font-size: 10px; color: var(--label-2); }
+
+/* ---- 起動時の画面：シートの今日やる分（読むだけ） ---- */
+.dsx-fixed.is-sheet { background: color-mix(in srgb, var(--tl-sheet) 16%, transparent); color: var(--tl-sheet-text); }

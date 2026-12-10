@@ -1,6 +1,6 @@
 // 画面で使う決まった値
 // 本体（backend）と同じ意味の値は API の返事を使う（決まりの一覧は GET /api/policy：lib/sharedPoll.js の usePolicy）。
-// ここにあるのは (1) 画面だけの決まり と (2) 予備の値（本体の値を写したもの。API が読めない古い本体・読み込み中だけ使う）。
+// ここにあるのは (1) 画面だけの決まり と (2) 予備の値（本体の値を写したもの。API が読めないとき・読み込み中だけ使う）。
 // 予備の値は POLICY_FALLBACK などこのファイルにだけ置き、ほかのファイルに同じ値を書かない
 
 // (1) 画面だけの決まり
@@ -14,7 +14,7 @@ export const BASE_TITLE = 'Focus & Cafe Roulette'
 //   short_task_threshold_min：これ以下（分）の勉強は「短い課題」（集中モードに「終了してもう1回抽選」を出す）
 //   goal_cap：目標の日付の数の上限
 //   job_statuses：backend/app/jobs_api.py STATUSES
-//   roulette_deadline_days：ルーレットの1段目「締め切り」の日数（backend/app/config.py ROULETTE_DEADLINE_DAYS）
+//   roulette_deadline_days：ルーレット項目の「締め切り」の境目の日数（backend/app/config.py ROULETTE_DEADLINE_DAYS）
 export const POLICY_FALLBACK = {
   game_window: { start: '07:00', end: '21:00' },
   exempt_kinds: ['面接', '面談', '説明会', '選考', '座談会', 'インターン', 'テスト', '試験', 'GD', 'グループディスカッション'],

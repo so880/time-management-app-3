@@ -3,12 +3,20 @@
 // - 読むのは GET /api/remote/summary（30秒ごと＋画面に戻ったとき）と小窓の状態（lib/widgetStatus.js：1秒ごと）
 // - 書き込みは本体が遠くから許す操作だけ（backend/app/remote_access.py の REMOTE_WRITE_PATHS）
 // - 習慣のタイマーはスマホからは始められない（本体が 423。PC の前で始める決まり）
+// - 本体と通信できていないときは古い「計測中」を出さず「通信できていません。最後に確かめたのは ○時○分」と出す。
+//   開始の指示が小窓に届かず失効したら「始まりませんでした」、止めたあとは最後の記録（計測した分・数えた分）と、
+//   PC で答えるまで数えない自動の計測の数を出す（答えるのは PC の中からだけ。2026-12-01）
 // - 見た目は screens/shared/parts.jsx の部品（styles/soft-parts.css）と styles/phone.css
 import { useState } from 'react'
 import * as api from '../../api.js'
 import { usePolling } from '../../lib/usePolling.js'
-import { clockText, dueLabel, remainingCount, scheduleState, urgentItems } from '../../lib/phoneView.js'
-import { isFromPhone, stripPhone, useLiveSeconds, useStopNotice, useWidgetStatus } from '../../lib/widgetStatus.js'
+import { fmtClockShort, parseYmd, weekdayJa } from '../../lib/format.js'
+import { afterStopText, dueLabel, remainingCount, scheduleState, startRefusedText, urgentItems } from '../../lib/phoneView.js'
+import { lastStopView, liveCounts, useTimerLive } from '../../lib/timerLive.js'
+import CountedLive from '../../components/CountedLive.jsx'
+import {
+  connectionState, isFromPhone, startFailedNotice, stripPhone, useLiveSeconds, useNowMs, useStopNotice, useWidgetStatus,
+} from '../../lib/widgetStatus.js'
 import { base, IconDice, IconLock, IconLockOpen, IconPlay, IconStop } from '../home/icons.jsx'
 import { Capsule, Group, LargeTitle, Note, Pill, Row, SoftPage } from '../shared/parts.jsx'
 
@@ -19,36 +27,68 @@ const IconMoon = (p) => (
   <svg {...base} {...p}><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" /></svg>
 )
 
-const WEEK = ['日', '月', '火', '水', '木', '金', '土']
 function dateTitle(day) {
-  const d = new Date(`${day}T00:00:00`)
+  const d = parseYmd(day)
   if (Number.isNaN(d.getTime())) return '今日'
-  return `${d.getMonth() + 1}月${d.getDate()}日（${WEEK[d.getDay()]}）`
+  return `${d.getMonth() + 1}月${d.getDate()}日（${weekdayJa(d)}）`
 }
 
-function TimerGroup({ wst, quick, busy, run, onRoll }) {
+// 「12時05分」の形（端末の時計）
+const hmJa = (ms) => {
+  const d = new Date(ms)
+  return `${d.getHours()}時${String(d.getMinutes()).padStart(2, '0')}分`
+}
+
+function TimerGroup({ wst, summary, quick, busy, run, onRoll }) {
   const sec = useLiveSeconds(wst)
+  const nowMs = useNowMs(1000)
   // 止めた直後（3秒）と、PC の小窓で何をやったか選んでいる間は「始める」を押せない（続けての押しで始まらないように）
   const stopped = useStopNotice(3000)
+  const conn = connectionState(wst, nowMs)
   const running = !!wst?.running
   const fromPhone = running && (wst.source === 'phone' || isFromPhone(wst.task))
-  if (running) {
+  // PC の計測の「計測 ○分／数えた ○分」と、数えていない理由（本体の /api/timer/live。読むだけ。2026-12-01 統合）
+  const live = useTimerLive(running && !fromPhone && (!wst || conn.ok))
+  const counts = liveCounts(live, sec, nowMs)
+  // 本体の 409（小窓・集中モードで計測中など）は「始まりませんでした：理由」で知らせる
+  const startTimer = (t) => run(() => api.remoteStartTimer(t).catch((e) => { throw new Error(startRefusedText(t, e)) }),
+    `「${t}」を始めました`)
+  if (wst && !conn.ok) {
     return (
-      <Group title="タイマー" foot={fromPhone ? 'iPhone のタイマー（Apps Script）で計測中です。止めるのはスマホのページから。' : 'PC の小窓で計測中です。'}>
-        <Row title={stripPhone(wst.task) || '（タスク未選択）'} sub={<span className="ph-clock">{clockText(sec)}</span>}
-             right={!fromPhone && (
-               <Pill tone="danger" icon={<IconStop />} disabled={busy} onClick={() => run(() => api.stopWidgetTimer(), '止めて記録しました')}>止める</Pill>
-             )} />
+      <Group title="タイマー" foot="計測中かどうか確かめられません。Wi-Fi・Tailscale と PC の電源を確かめてください。">
+        <Row title="通信できていません" className="ph-empty"
+             sub={conn.lastOkAt ? `最後に確かめたのは ${hmJa(conn.lastOkAt)}` : 'まだ一度も確かめていません'} />
       </Group>
     )
   }
+  if (running) {
+    return (
+      <Group title="タイマー" foot={fromPhone ? 'iPhone のタイマー（Apps Script）で計測中です。止めるのはスマホのページから。' : 'PC の小窓で計測中です。'}>
+        <Row title={stripPhone(wst.task) || '（タスク未選択）'} sub={<span className="ph-clock">{fmtClockShort(sec)}</span>}
+             right={!fromPhone && (
+               <Pill tone="danger" icon={<IconStop />} disabled={busy} onClick={() => run(() => api.stopWidgetTimer(), '止めて記録しました')}>止める</Pill>
+             )} />
+        {!fromPhone && <CountedLive counts={counts} className="ph-counted" />}
+      </Group>
+    )
+  }
+  const failed = startFailedNotice(wst, nowMs)
+  const after = afterStopText(summary)
+  // 本体が手のタイマーを止めた（席を離れた等）：「席を離れたので 10:05 で止めました（「数学」）。計測 5分・数えたのは 5分」
+  const away = lastStopView(wst?.last_stop)
+  const foot = [
+    away ? [away.title, away.counted].filter(Boolean).join('。') + '。' : null,
+    stopped?.awaiting ? 'PC の小窓で項目を選ぶまで記録されません。PC で選んでください。' : '',
+    failed ? `「${failed.task}」は始まりませんでした（PC の小窓が指示を受け取りませんでした）。PC が動いているか確かめてください。` : '',
+    after,
+    wst && !wst.alive ? 'PC の小窓は閉じています。始めると PC で小窓が開きます。' : '始めると PC の小窓で計測します。習慣は PC の前で始めてください。',
+  ].filter(Boolean).join(' ')
   return (
-    <Group title="タイマー" foot={stopped?.awaiting ? '止めました。PC の小窓で「何をやった？」を選ぶと記録されます。'
-      : wst && !wst.alive ? 'PC の小窓は閉じています。始めると PC で小窓が開きます。' : '始めると PC の小窓で計測します。習慣は PC の前で始めてください。'}>
+    <Group title="タイマー" foot={foot}>
       <div className="ph-quick">
         {quick.map((t) => (
           <Pill key={t} tone="tint" icon={<IconPlay />} disabled={busy || !!stopped}
-                onClick={() => run(() => api.remoteStartTimer(t), `「${t}」を始めました`)}>{t}</Pill>
+                onClick={() => startTimer(t)}>{t}</Pill>
         ))}
         <Pill tone="solid" icon={<IconDice />} disabled={busy} onClick={onRoll}>ルーレット</Pill>
       </div>
@@ -66,7 +106,8 @@ function RouletteGroup({ rolled, busy, run, onClose }) {
       {study && (
         <Row title={study} sub="勉強"
              right={<Pill tone="solid" icon={<IconPlay />} disabled={busy}
-                          onClick={() => run(() => api.remoteStartTimer(study), `「${study}」を始めました`).then((ok) => ok && onClose())}>始める</Pill>} />
+                          onClick={() => run(() => api.remoteStartTimer(study).catch((e) => { throw new Error(startRefusedText(study, e)) }),
+                            `「${study}」を始めました`).then((ok) => ok && onClose())}>始める</Pill>} />
       )}
       {refresh && <Row title={refresh} sub="気分転換" />}
     </Group>
@@ -164,7 +205,7 @@ export default function PhoneHome({ showToast, onFullView }) {
                         : <Capsule tone="orange"><IconLock className="ph-cap-ic" />あと{left}件</Capsule>)} />
         )}>
         {err && <Note className="ph-err">{err}</Note>}
-        <TimerGroup wst={wst} quick={summary?.quick || []} busy={busy} run={run} onRoll={roll} />
+        <TimerGroup wst={wst} summary={summary} quick={summary?.quick || []} busy={busy} run={run} onRoll={roll} />
         <RouletteGroup rolled={rolled} busy={busy} run={run} onClose={() => setRolled(null)} />
         <UrgentGroup summary={summary} />
         <ScheduleGroup items={summary?.schedule || []} now={summary?.now || ''} />

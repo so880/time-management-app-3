@@ -3,10 +3,8 @@
 from datetime import datetime, time as dtime
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app import clock, crud, main, models, sessions
-from app.database import get_db
+from app import clock, crud, models, sessions
 from app.services import gate, presence, quota
 
 
@@ -20,22 +18,6 @@ def _tomorrow():
 
 def _at(h, m=0, day=None):
     return datetime.combine(day or clock.today(), dtime(h, m))
-
-
-@pytest.fixture()
-def at_time(monkeypatch):
-    def freeze(when: datetime) -> datetime:
-        monkeypatch.setattr(clock, "now", lambda: when)
-        monkeypatch.setattr(clock, "timestamp", lambda: when.timestamp())
-        return when
-    return freeze
-
-
-@pytest.fixture()
-def client(db):
-    main.app.dependency_overrides[get_db] = lambda: db
-    yield TestClient(main.app, base_url="http://127.0.0.1")
-    main.app.dependency_overrides.clear()
 
 
 def _enable(db, enforce=None):

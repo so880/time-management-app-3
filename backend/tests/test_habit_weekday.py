@@ -1,7 +1,7 @@
 """習慣は暦どおりの曜日で出る（祝日・振替で変わるのは時間割だけ。2026-11-03 依頼者の決定）"""
 from datetime import date, timedelta
 
-from app import life_api, models
+from app import life_days, models
 from app.services import quota
 
 
@@ -16,7 +16,7 @@ def test_habit_follows_real_weekday_even_on_override_holiday(db):
     # 手動で「休み扱い（土曜日程）」にしても、習慣は火曜のまま
     db.add(models.DayOverride(date=day, mode="holiday", weekday=None))
     db.commit()
-    assert life_api.day_info(db, day)["effective_weekday"] == 5   # 時間割は土曜日程
+    assert life_days.day_info(db, day)["effective_weekday"] == 5   # 時間割は土曜日程
     titles = [it.title for it in quota.habits_for_date(db, day)]
     assert titles == ["筋トレ"]
     assert quota.habit_weekday(day) == 1

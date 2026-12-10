@@ -8,7 +8,9 @@
 //   小窓が指示を受け取る前でも経過時間の表示はすぐ止まる
 // - 経過時間は started_at（UNIX 秒・小窓と同じ時計）から floor(いま − started_at)。表示の更新は
 //   started_at から数えた「ちょうど 1 秒の境目」に合わせる（小窓の 1 秒ごとの表示と同じ秒になる）
-//   started_at が無い古い本体では、従来どおり elapsed_sec＋読んでからの経過で数える
+//   started_at が無いとき（スマホのタイマーで Apps Script が返さないときなど）は elapsed_sec＋読んでからの経過で数える
+// - 読み込みが続けて失敗した・返事が来ないまま時間がたったときは、通信できていない（connectionState）。
+//   スマホのホームは古い「計測中」を出し続けず「通信できていません。最後に確かめたのは ○時○分」と出す（2026-12-01）
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import * as api from '../api.js'
 
@@ -20,6 +22,9 @@ let inflight = false
 let again = false          // 読んでいる途中に「すぐ読んで」と頼まれた：終わったらもう一度読む
 let epoch = 0              // アプリから「止めて」と頼むたびに増える。頼む前に出した読み込みの返事は使わない
 let lastStop = null        // アプリから最後に止めた計測 { task, at }（ヒーローの「止めました」の表示用）
+let fails = 0              // 続けて失敗した読み込みの数（成功したら 0）
+export const OFFLINE_AFTER_FAILS = 2   // これだけ続けて失敗したら「通信できていません」
+export const STALE_MS = 8000           // 最後に読めてから（または画面に戻ってから）これより長く返事が無ければ同じ扱い
 let listening = false
 
 function emit() { subs.forEach((f) => f()) }
@@ -39,9 +44,14 @@ async function fetchNow() {
   try {
     const r = await api.getWidgetStatus()
     // 止めてと頼む前に出した読み込みの返事（まだ計測中）で、止まった表示を戻さない
+    fails = 0
     if (mine === epoch) setSnap({ ...r, fetchedAt: Date.now() })
     else again = true
-  } catch { /* 本体に届かないときは前の値のまま */ } finally {
+  } catch {
+    // 本体に届かないときは前の値のまま。続けて失敗したら印（offline）を付ける（計測中かどうかは分からない）
+    fails += 1
+    if (fails >= OFFLINE_AFTER_FAILS && snap && !snap.offline) setSnap({ ...snap, offline: true })
+  } finally {
     inflight = false
   }
   if (again) {
@@ -88,7 +98,12 @@ export function refreshWidgetStatus() {
   return fetchNow().then(schedule)
 }
 
-function onWake() { if (visible()) refreshWidgetStatus(); else clearTimeout(timer) }
+function onWake() {
+  if (!visible()) { clearTimeout(timer); return }
+  // 隠れていた間は読んでいない：戻った時刻から数え直す（戻った直後に「通信できていません」と出さない）
+  if (snap) { snap = { ...snap, waitFrom: Date.now() }; emit() }
+  refreshWidgetStatus()
+}
 
 function subscribe(fn) {
   subs.add(fn)
@@ -117,6 +132,34 @@ export function widgetEvent(prev, next) {
   if (!prev || !next) return false
   if (prev.running && !next.running) return true
   return typeof prev.rev === 'number' && typeof next.rev === 'number' && prev.rev !== next.rev
+}
+
+// 本体と通信できているか（純粋な関数）：{ ok, lastOkAt }。lastOkAt＝最後に読めた時刻（ミリ秒。まだなら null）。
+// 読み込みが続けて失敗した（offline）か、最後に読めた時刻（画面に戻った時刻のほうが後ならそれ）から staleMs より長いと ok=false
+export function connectionState(st, nowMs, staleMs = STALE_MS) {
+  if (!st) return { ok: true, lastOkAt: null }
+  const lastOkAt = st.fetchedAt ?? null
+  const since = Math.max(st.fetchedAt ?? 0, st.waitFrom ?? 0)
+  return { ok: !st.offline && nowMs - since <= staleMs, lastOkAt }
+}
+
+// 開始の指示が小窓に届かないまま失効した（本体の start_failed）を、どれだけの間出すか
+export const START_FAILED_SHOW_MS = 10 * 60 * 1000
+// 「始まりませんでした」の対象（純粋な関数）：{ task } か null。計測中・古いもの・形が違うものは出さない
+export function startFailedNotice(st, nowMs, showMs = START_FAILED_SHOW_MS) {
+  const f = st?.start_failed
+  if (!f || st.running || typeof f.at !== 'number') return null
+  return nowMs - f.at * 1000 <= showMs ? { task: f.task || '' } : null
+}
+
+// 1 秒ごと（stepMs）に今の時刻を返す（通信の様子の表示用）
+export function useNowMs(stepMs = 1000) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), stepMs)
+    return () => clearInterval(t)
+  }, [stepMs])
+  return nowMs
 }
 
 // iPhone から始めた計測は、タスク名の先頭に 📱 が付いて届く（GAS の取り込み）

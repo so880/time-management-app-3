@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from .float_ui import GAP, FloatingCard
 from .notice import ask_text, block_texts, close_wait_text
 from .style import ui_font
 
@@ -27,17 +28,11 @@ QPushButton#blockWrong { background: rgba(118,118,128,110); }
 """
 
 
-class AskBubble(QWidget):
+class AskBubble(FloatingCard):
     """記録だけの段階：「合っていましたか（はい／いいえ）」。フォーカスを取らない小さな窓（小窓の近くに出す）"""
 
     def __init__(self, on_answer):
-        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-                         | Qt.WindowDoesNotAcceptFocus)
-        self.setObjectName("askBubble")
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WA_StyledBackground, True)
-        self.setStyleSheet(BUBBLE_QSS)
-        self.setFixedWidth(BUBBLE_W)
+        super().__init__("askBubble", BUBBLE_QSS, BUBBLE_W)
         self._on_answer = on_answer
         self._id = None
         lay = QVBoxLayout(self)
@@ -61,12 +56,10 @@ class AskBubble(QWidget):
         self._id = str(notice["id"])
         self.text.setText(ask_text(notice))
         self.adjustSize()
-        g = near.frameGeometry()
-        scr = (near.screen() or QGuiApplication.primaryScreen()).availableGeometry()
-        x = min(max(scr.left() + 8, g.center().x() - self.width() // 2), scr.right() - self.width() - 8)
-        y = g.top() - self.height() - 8
-        if y < scr.top() + 8:
-            y = g.bottom() + 8
+        g, scr, x = self._near(near)
+        y = g.top() - self.height() - GAP
+        if y < scr.top() + GAP:
+            y = g.bottom() + GAP
         self.move(x, y)
         self.show()
         self.raise_()   # 前に出すだけ（activateWindow はしない：入力中のアプリからフォーカスを奪わない）

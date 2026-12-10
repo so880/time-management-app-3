@@ -5,7 +5,8 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from '../../api.js'
 import { errorText } from '../../lib/useAsyncAction.js'
-import { MINUTE_LABEL, countsText, faceBoxes, guideBox, mmss, statusTone } from '../../lib/presence.js'
+import { MINUTE_LABEL, countsText, faceBoxes, guideBox, statusTone } from '../../lib/presence.js'
+import { fmtMSShort } from '../../lib/format.js'
 
 const POLL_MS = 333   // 約3回/秒
 
@@ -97,7 +98,7 @@ function PresencePreview({ showToast }) {
             <span>明るさ {st?.brightness != null ? `${Math.round(st.brightness)}/255` : '-'}（暗さの基準 {th.dark ?? '-'}）</span>
             <span>顔の確からしさ {best ? best.score.toFixed(2) : '-'}（基準 {th.score != null ? Number(th.score).toFixed(2) : '-'}）</span>
             <span>検出 {st?.detector === 'yunet' ? 'YuNet' : st?.detector === 'haar' ? 'Haar（予備）' : '-'}</span>
-            <span>残り {mmss(st?.remaining_sec)}</span>
+            <span>残り {fmtMSShort(st?.remaining_sec)}</span>
           </div>
           <div className="caption">鏡のように左右を反転して表示しています。枠が緑なら在席と判定でき、オレンジは確からしさが基準に届いていません。</div>
           <div className="w-label u-mt10">今日の判定（1分ごと）</div>

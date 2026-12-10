@@ -2,7 +2,7 @@
 
 判定と規則（種類・完了記録・その日のノルマ・制限中の変更の拒否）は services/quota.py にある。
 ここは画面とのやり取り（今日の一覧・チェック・必須の差し替え・「今日を始める」・習慣の時間帯・項目の編集）だけ。
-変更のあとは services.gate.publish_gate で解放判定を書き直す（_refresh_gate）。
+変更のあとは services.gate.publish_gate で解放判定を書き直す（gate_today を最新にする。ワーカーが読む値。commit はここ）。
 
 やることのデータはこのテーブルだけが正（settings のリストや habit_checks は廃止済み）。
 新しいDBでは起動時に ensure_todo_migration() が既定のやることを1回だけ入れる。
@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import clock, crud, life_api, models, notion_sync, policy, schemas
+from . import clock, crud, life_assignments, models, notion_sync, policy, schemas
 from .database import get_db
 from .services import assignments, gate, habit_options, presence, quota
 
@@ -64,33 +64,10 @@ def ensure_todo_migration(db: Session, now: datetime | None = None) -> None:
     crud.set_setting(db, "todo_v1_migrated", True)
 
 
-# ---------- 参照用ヘルパー（解放判定・画面がこれを使う） ----------
-
-
-# ---------- その日のノルマ（解放条件）の判定：ここだけ ----------
-
-
-# ---------- 制限中は「解放条件を減らす変更」をさせない（2026-11-06） ----------
-
-
-def _refresh_gate(db: Session) -> None:
-    """やることを変えたあとに解放判定をやり直し、gate_today を最新にする（ワーカーが読む値のため。commit は呼び出し側）"""
-    gate.publish_gate(db)
-
-
 # ---------- API ----------
-def _daily_notion(db: Session) -> None:
-    """その日に初めてアプリを開いたときに Notion を1回取り込む（裏で。失敗しても一覧は返す）"""
-    try:
-        notion_sync.daily_sync_if_due(db)
-    except Exception:
-        logger.exception("Notion の1日1回の取り込みを始められませんでした")
-        db.rollback()
-
-
+# Notion の1日1回の取り込みは止めた（2026-12-03 依頼者の決定 6。やること・予定はシートが唯一の正。Notion のデータは消さない）
 @router.get("/api/todo/today")
 def get_today(db: Session = Depends(get_db)):
-    _daily_notion(db)
     return quota.todo_today(db)
 
 
@@ -126,7 +103,7 @@ def check_item(body: CheckBody, db: Session = Depends(get_db)):
         asg = db.get(models.Assignment, item.asg_id)
         if asg is not None:
             assignments.set_progress(db, asg, 100 if body.done else 0)
-    _refresh_gate(db)
+    gate.publish_gate(db)
     db.commit()
     return quota.todo_today(db)
 
@@ -144,7 +121,7 @@ def replace_must(text: str = Body(..., media_type="text/plain"), db: Session = D
         if s and s not in titles:
             titles.append(s)
     quota.replace_must_titles(db, titles)
-    _refresh_gate(db)
+    gate.publish_gate(db)
     db.commit()
     return quota.todo_today(db)
 
@@ -219,7 +196,7 @@ def carry_over_rows(db: Session, today: str) -> list[dict]:
 
     # 2) 期限つきで未完了のルーレット項目（期限切れ含む・期限順）
     covered_asg = today_asg | {r["asg_id"] for r in rows if r.get("asg_id")}
-    for a in life_api.due_items(db):
+    for a in life_assignments.due_items(db):
         if not a.enabled or a.id in covered_asg or a.title in today_titles or a.title in seen_titles:
             continue
         seen_titles.add(a.title)
@@ -227,7 +204,7 @@ def carry_over_rows(db: Session, today: str) -> list[dict]:
         rows.append({"key": f"a{a.id}", "source": "asg", "title": a.title,
                      "tag": a.category or "その他", "due": a.due_date, "asg_id": a.id,
                      "must": forced, "forced": forced, "from_date": "",
-                     "notion": life_api.is_notion(a)})   # Notion の項目（名前・期限・タグは Notion が元。画面では変えない）
+                     "notion": life_assignments.is_notion(a)})   # Notion の項目（名前・期限・タグは Notion が元。画面では変えない）
     # 締切が近い順（期限なしは後ろ）→ 必須優先
     rows.sort(key=lambda r: (not r["forced"], r["due"] or "9999-99-99", not r["must"]))
     return rows
@@ -269,12 +246,13 @@ def day_setup_state(db: Session) -> dict:
         "date": t,
         "tomorrow": promote_limit(t),
         "done": _setting_str(db, DAY_SETUP_KEY) == t,
-        "tags": [{"name": x, "icon": life_api.TAG_ICON.get(x, "🏷")} for x in life_api.all_tags(db)],
+        "tags": [{"name": x, "icon": life_assignments.TAG_ICON.get(x, "🏷")} for x in life_assignments.all_tags(db)],
         # 入力画面の初期行：昨日までの未完了（締切が近い順）→ 今日すでに登録済みの必須
         "rows": carry + today_rows,
         "carry_count": len(carry),
-        # Notion の作業予定に今日が入っているやること（必須に入れるかを選ぶ。読むだけ）
-        "work_today": work_today_rows(db, t),
+        # Notion の作業予定に今日が入っているやること：Notion の取り込みを止めたので空（2026-12-03。古い画面のために欄は残す）。
+        # 起動時の画面の「今日やる分（自動）」はシートの写し（GET /api/sheet/view）から出す
+        "work_today": [],
         "habits": data["habits"],
         "periodic": data["periodic"],
     }
@@ -342,7 +320,7 @@ def apply_day_setup(db: Session, rows: list[SetupRow], initial: bool = False) ->
         if tag:
             new_tags.append(tag)
         asg = db.get(models.Assignment, r.asg_id) if r.asg_id else None
-        if asg is not None and life_api.is_notion(asg):
+        if asg is not None and life_assignments.is_notion(asg):
             # Notion の項目：名前・期限・タグは Notion が元なので書き換えない（必須に入れるかだけ決める）
             n_asg += 1 if asg.due_date else 0
         elif due:
@@ -369,7 +347,7 @@ def apply_day_setup(db: Session, rows: list[SetupRow], initial: bool = False) ->
         if is_must:
             must_rows.append({"title": title, "tag": tag or (asg.category if asg else ""),
                               "due_date": due, "asg_id": asg.id if asg else None})
-    life_api.register_tags(db, new_tags)
+    life_assignments.register_tags(db, new_tags)
     quota.replace_must_rows(db, must_rows, initial=initial)
     crud.set_setting(db, DAY_SETUP_KEY, t)
     return {"must": len(must_rows), "roulette": n_asg}
@@ -378,7 +356,6 @@ def apply_day_setup(db: Session, rows: list[SetupRow], initial: bool = False) ->
 @router.get("/api/todo/day_setup")
 def get_day_setup(db: Session = Depends(get_db)):
     """その日に初めて開いたときの入力画面用。done=True なら画面は出さない"""
-    _daily_notion(db)
     return day_setup_state(db)
 
 
@@ -390,7 +367,7 @@ def confirm_day_setup(body: DaySetupBody, db: Session = Depends(get_db)):
     n_done = mark_carried_done(db, body.done)
     result = apply_day_setup(db, body.rows, initial=initial)
     result["done"] = n_done
-    _refresh_gate(db)
+    gate.publish_gate(db)
     db.commit()
     out = day_setup_state(db)
     out["result"] = result
@@ -481,16 +458,43 @@ def list_items(db: Session = Depends(get_db)):
              "created": r.created} for r in rows]
 
 
+def _deny_name_conflict(db: Session, body: ItemBody, item: models.TodoItem | None = None) -> None:
+    """同じ名前のやることを作らない（2026-12-01 点検：同じ計測の分で習慣を2つ完了にできた）。制限中かどうかに関わらず 409。
+    名前の変更（名前・種類が変わる・有効に戻す）のときだけ調べる（古いデータに同じ名前があっても、ほかの変更はできる）。
+    習慣の名前を、今日すでに記録のある名前に変える・その名前で新しく作るのも断る（ほかの名前の記録を、この習慣に数えさせない）"""
+    title = body.title.strip()
+    if item is not None:
+        same_name = quota.name_key(item.title) == quota.name_key(title)
+        if same_name and item.kind == body.kind and (item.enabled or not body.enabled):
+            return
+    must_date = (item.date if item is not None and item.kind == models.KIND_MUST else None) or clock.today_str()
+    why = quota.title_conflict(db, title, body.kind, item_id=item.id if item is not None else None,
+                               must_date=must_date if body.kind == models.KIND_MUST else None)
+    if why:
+        raise HTTPException(status_code=409, detail=why)
+    if body.kind != models.KIND_HABIT or not quota.habit_logs_named(db, title):
+        return
+    if item is None:
+        # 新しく作る：作った時点で今日の記録で完了になってしまう（2026-12-03 依頼者の承認）。見るのは今日の記録だけ
+        raise HTTPException(status_code=409, detail=f"今日すでに「{title}」の記録があります。今日記録のある名前では習慣を"
+                                                    "新しく作れません（作った時点で今日の記録で完了になってしまうため）。"
+                                                    "別の名前にするか、明日作ってください")
+    if item.kind != models.KIND_HABIT or quota.name_key(item.title) != quota.name_key(title):
+        raise HTTPException(status_code=409, detail=f"今日すでに「{title}」の記録があります。習慣を今日記録のある名前には"
+                                                    "変えられません（ほかの計測の分がこの習慣に数えられてしまうため）。別の名前にしてください")
+
+
 @router.post("/api/todo/items")
 def create_item(body: ItemBody, db: Session = Depends(get_db)):
     _validate(body)
+    _deny_name_conflict(db, body)
     now = clock.now()
     item = models.TodoItem(
         **_item_fields(body),
         date=clock.today_str(now) if body.kind == models.KIND_MUST else None,
         created=clock.now_str(now))
     db.add(item)
-    _refresh_gate(db)   # 必須・習慣が増えたら、すぐ制限に戻す
+    gate.publish_gate(db)   # 必須・習慣が増えたら、すぐ制限に戻す
     db.commit()
     return {"ok": True, "id": item.id}
 
@@ -502,9 +506,13 @@ def update_item(item_id: int, body: ItemBody, db: Session = Depends(get_db)):
     if item is None:
         raise HTTPException(status_code=404, detail="やることが見つかりません")
     _deny_weakening_update(db, item, body)
+    _deny_name_conflict(db, body, item)
+    old_title = item.title
     for key, value in _item_fields(body).items():
         setattr(item, key, value)
-    _refresh_gate(db)
+    # 習慣の名前を変えた：今日の古い名前の記録・計測中の小窓の記録も新しい名前で数える（2026-12-01）
+    quota.note_habit_rename(db, item, old_title, item.title)
+    gate.publish_gate(db)
     db.commit()
     return {"ok": True}
 
@@ -533,6 +541,6 @@ def delete_item(item_id: int, db: Session = Depends(get_db)):
     item = db.get(models.TodoItem, item_id)
     if item is not None:
         quota.delete_item_by_id(db, item)
-        _refresh_gate(db)
+        gate.publish_gate(db)
         db.commit()
     return {"ok": True}

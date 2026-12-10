@@ -3,7 +3,8 @@
 - .bat・本体・見守りタスクが指す .py が、今の場所に実際にある
 - 見守りタスクの登録が古い場所（C:\\Life_app\\ensure_workers.py）なら launcher が今の場所に登録し直す
   （SYSTEM のタスク＝強化設定は置き換えない：制限を弱めない）
-- restart（launcher）・stop_all（stop_guard）が、古い場所で動いているワーカー・小窓も見つけて止める
+- restart（launcher）・stop_all（stop_guard）が、desktop/ で動いているワーカー・小窓を見つけて止める
+  （整理の前の場所で動くものは、PC の再起動の後 0 になったので 2026-11-26 から数えない）
 """
 import re
 import subprocess
@@ -150,7 +151,7 @@ def test_system_guard_task_is_not_replaced(monkeypatch):
     assert "harden_install.bat" in (appctl.LOGS / "launcher.log").read_text(encoding="utf-8")
 
 
-# ---------- 古い場所で動いているプロセスを止める（restart・stop_all） ----------
+# ---------- desktop/ で動いているプロセスを止める（restart・stop_all）。前の場所のものは数えない ----------
 class _Proc:
     def __init__(self, pid, script, legacy, python="venv"):
         base = appctl.ROOT if legacy else appctl.DESKTOP_DIR
@@ -171,11 +172,13 @@ class _Proc:
 
 
 def _processes(monkeypatch):
-    """取り込み直後：古い場所のワーカー・小窓・お知らせが動いている（＋新しい場所の blocker が1つ）"""
+    """desktop/ のワーカー・小窓・お知らせが動いている（blocker は2つ）。8 はフォルダの整理の前の場所の blocker
+    （2026-11-26 に LEGACY_SCRIPT_DIRS を外したので、Life_app のプロセスとして数えない）"""
     procs = [
-        _Proc(1, "blocker.py", True), _Proc(2, "site_blocker.py", True), _Proc(3, "pc_tracker.py", True),
-        _Proc(4, "webcam_worker.py", True), _Proc(5, "quick_widget.py", True, python="path"),
-        _Proc(6, "lock_notice.py", True, python="path"), _Proc(7, "blocker.py", False),
+        _Proc(1, "blocker.py", False), _Proc(2, "site_blocker.py", False), _Proc(3, "pc_tracker.py", False),
+        _Proc(4, "webcam_worker.py", False), _Proc(5, "quick_widget.py", False, python="path"),
+        _Proc(6, "lock_notice.py", False, python="path"), _Proc(7, "blocker.py", False),
+        _Proc(8, "blocker.py", True),
     ]
     monkeypatch.setattr(appctl.psutil, "process_iter", lambda: iter(procs))
     monkeypatch.setattr(appctl, "_self_and_parents", lambda: set())
@@ -184,7 +187,7 @@ def _processes(monkeypatch):
     return stopped
 
 
-def test_launcher_restart_stops_legacy_processes(monkeypatch):
+def test_launcher_restart_stops_desktop_processes(monkeypatch):
     stopped = _processes(monkeypatch)
     started = []
     monkeypatch.setattr(appctl, "ensure_running", lambda s, logname, **k: started.append(s))
@@ -201,16 +204,24 @@ def test_launcher_restart_stops_legacy_processes(monkeypatch):
     assert stopped == [6]
 
 
-def test_legacy_duplicate_is_counted_as_running(monkeypatch):
-    """古い場所の blocker が動いていれば「動いている」と数える（新しい場所の分と合わせて重複は古い方を残す）"""
+def test_duplicate_is_counted_once_and_oldest_kept(monkeypatch):
+    """blocker が2つ動いていれば「動いている」と数え、いちばん古い1つを残して止める（前の場所の 8 には触れない）"""
     stopped = _processes(monkeypatch)
     assert appctl.running("blocker.py") is True
     appctl.dedupe("blocker.py")
-    assert stopped == [7]   # いちばん古い（古い場所の）1つを残し、ほかを止める
+    assert stopped == [7]
 
 
-def test_stop_all_stops_legacy_locks_only_when_allowed(monkeypatch):
-    """stop_all（stop_guard）：解放済みのときは古い場所のロックも止める。制限中で keep_locks のときは残す"""
+def test_legacy_place_is_not_counted(monkeypatch):
+    """前の場所（アプリのフォルダの直下）の blocker だけなら「動いていない」（見守りが desktop/ のものを起こす）"""
+    procs = [_Proc(8, "blocker.py", True)]
+    monkeypatch.setattr(appctl.psutil, "process_iter", lambda: iter(procs))
+    monkeypatch.setattr(appctl, "_self_and_parents", lambda: set())
+    assert appctl.find("script", "blocker.py") == [] and appctl.running("blocker.py") is False
+
+
+def test_stop_all_stops_locks_only_when_allowed(monkeypatch):
+    """stop_all（stop_guard）：解放済みのときはロックも止める。制限中で keep_locks のときは残す"""
     stopped = _processes(monkeypatch)
     monkeypatch.setattr(appctl, "write_runtime", lambda **kw: kw)
     monkeypatch.setattr(appctl, "stop_frontend", lambda log="": None)

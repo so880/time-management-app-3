@@ -180,18 +180,45 @@ def ensure_guard_task() -> None:
 
 
 def open_browser() -> None:
+    """ブラウザでアプリを開き、launcher.log に1行残す（PC の起動後にタブが1枚だけ開くかを、あとから確かめるため）"""
     import webbrowser
-    webbrowser.open(appctl.frontend_url())
+    url = appctl.frontend_url()
+    if webbrowser.open(url):
+        log(f"ブラウザでアプリを開きました: {url}")
+    else:
+        log(f"⚠ ブラウザでアプリを開けませんでした: {url}")
 
 
-def open_or_refresh_tab() -> None:
+RELOCK_WAIT_SEC = 60   # タブを待ったあと、開く前に起動役のロックを取り直すときに待つ上限
+
+
+def open_or_refresh_tab(relock: bool = False) -> None:
     """アプリのタブがもう開いていれば新しく開かず、そのタブに「最新にして」と頼む。無ければブラウザで開く。
-    本体を起動したばかりなら、ブラウザが前回のタブを復元して知らせてくるまで少し待ってから決める（appctl.app_tab_open）"""
+    本体を起動したばかりなら、ブラウザが前回のタブを復元して知らせてくるまで少し待ってから決める（appctl.app_tab_open）。
+    relock：起動役のロックを外して待っていた（main）。開く前にロックを取り直し（RELOCK_WAIT_SEC まで）、その間に
+    stop_all.bat all で止められていないか・restart_all などの間にタブが知らせてきていないかを確かめ直す。取れなければ開かない"""
     if appctl.app_tab_open():
         appctl.request_tab_refresh()
         log("アプリのタブが開いているので、新しいタブは開きません（そのタブに戻ると最新の状態に読み直します）")
         return
-    open_browser()
+    if not relock:
+        open_browser()
+        return
+    lock = appctl.acquire_lock("launcher", wait_sec=RELOCK_WAIT_SEC)
+    if lock is None:
+        log("別の起動役が動いているので、ブラウザは開きません")
+        return
+    try:
+        if appctl.stopped_by_user():
+            log("stop_all.bat all で止められたので、ブラウザは開きません")
+            return
+        if appctl.app_tab_open(wait_sec=0, restart_wait=False):
+            appctl.request_tab_refresh()
+            log("アプリのタブが開いているので、新しいタブは開きません（そのタブに戻ると最新の状態に読み直します）")
+            return
+        open_browser()
+    finally:
+        appctl.release_lock(lock)
 
 
 # ======================= 入口 =======================
@@ -231,9 +258,17 @@ def main() -> None:
     # 画面の再起動後に自動で再接続するので新しいタブを開かない
     # 見守りタスクの auto は、PC を起動してから1回目だけ開く（runtime.json の browser_boot。毎分開かない）
     # どちらも、アプリのタブがもう開いていれば新しく開かない（open_or_refresh_tab。2026-11-19）
+    # タブを待つ間（本体の再起動の直後は最大 appctl.TAB_RESTART_WAIT_SEC）は起動役のロックを外す：見守り（ensure_workers）は
+    # 起動役のロックがあると何もしないので、持ったままだと制限のワーカーを起こすのが遅れる（2026-12-04）。
+    # ワーカー・本体・画面はここまでで起こし終えている。ブラウザを開くかの判断は別のロック（browser）で1本だけにする
     if mode == "" or (mode == "auto" and not appctl.same_boot(appctl.read_runtime().get("browser_boot"))):
-        open_or_refresh_tab()
         appctl.write_runtime(browser_boot=appctl.boot_time())
+        appctl.release_lock(lock)
+        browser = appctl.acquire_lock("browser", wait_sec=0)
+        if browser is None:
+            log("別の起動役がブラウザを開くか確かめているので、ここでは開きません")
+            return
+        open_or_refresh_tab(relock=True)
 
 
 if __name__ == "__main__":

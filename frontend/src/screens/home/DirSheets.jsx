@@ -1,4 +1,4 @@
-// ホームのシート：自分で選ぶ／ほかの情報（抽選結果はリールの下にその場で出す：RouletteStage.jsx）
+// ホームのシート：自分で選ぶ／ほかの情報（抽選結果は「次の1つ」にその場で出す：NextOne.jsx）
 // 中身は PickBody（下）と MoreContent.jsx。ここは「どこから開いたか」と動きだけを持つ
 import Sheet from './Sheet.jsx'
 import MoreContent from './MoreContent.jsx'

@@ -1,7 +1,7 @@
 // 💰 利用通知メールの自動取り込み（設定・操作）。MoneyIos.jsx から分けた（props・動作は同じ）
 import { useEffect, useState } from 'react'
 import * as api from '../../api.js'
-import { errorText } from '../../lib/useAsyncAction.js'
+import { errorText, runAction } from '../../lib/useAsyncAction.js'
 import { confirmDialog } from '../../lib/confirm.js'
 import { ToolPanel } from './parts.jsx'
 
@@ -34,17 +34,14 @@ function MailImportSection({ settings, onSettingsChange, onImported, showToast }
   }
   useEffect(() => { refreshStatus() }, [])
 
-  const save = async () => {
-    try {
-      onSettingsChange(await api.updateSettings({
-        mail_user: user.trim(),
-        mail_app_password: pw.trim(),
-        mail_import_enabled: enabled,
-      }))
-      setPw('')
-      showToast('メール取り込み設定を保存しました ✅')
-    } catch (e) { showToast(errorText(e)) }
-  }
+  const save = () => runAction(showToast, async () => {
+    onSettingsChange(await api.updateSettings({
+      mail_user: user.trim(),
+      mail_app_password: pw.trim(),
+      mail_import_enabled: enabled,
+    }))
+    setPw('')
+  }, 'メール取り込み設定を保存しました ✅')
 
   const checkNow = async () => {
     setBusy(true)

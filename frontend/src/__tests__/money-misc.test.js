@@ -114,7 +114,7 @@ describe('important（大事な予定）', () => {
       { id: 5, title: '期末試験', start: '10:00' },
     ],
     google: [{ id: 'g', title: '【大学】統計', start: '09:00' }, { id: 'h', title: '【就活】説明会 → 完了済み', start: '16:00' }],
-    notion: [{ id: 'n', title: 'ルーティン', kind: 'ルーティン' }],
+    sheet: [{ id: 'E1', kind: 'event', title: '昼食', category: '', start: '12:00' }],
     jobs: [],
   }
   it('種類分け：締切・人と会う・予約・単発。決まりきった予定と授業は外す', () => {
@@ -127,6 +127,14 @@ describe('important（大事な予定）', () => {
     const re = meetPattern(['面接'])
     expect(importantOf(day, re).find((x) => x.key === 'e5').type).toBe('once')
     expect(meetPattern(['a.b']).test('axb')).toBe(false)   // 記号はそのままの文字として扱う
+  })
+  it('シートの締切は締切、予定タブの行は名前で見分ける（決まりきった予定は外す）', () => {
+    const d = { ...day, assignments: [], events: [], google: [],
+                sheet: [{ id: 'T9', kind: 'due', title: 'ES 提出', category: '就活', start: '', allday: true },
+                        { id: 'E2', kind: 'event', title: '一次面接', category: '就活', start: '15:00' },
+                        { id: 'E3', kind: 'event', title: '夕食', category: '', start: '19:00' }] }
+    const out = importantOf(d)
+    expect(out.map((x) => [x.type, x.title, x.src])).toEqual([['due', 'ES 提出', 'sheet'], ['meet', '一次面接', 'sheet']])
   })
   it('pickDefault：今日以降で最初に大事な予定がある日', () => {
     const days = [{ date: '2026-11-08', assignments: [], events: [] }, { date: '2026-11-09', assignments: [], events: [] }, day]

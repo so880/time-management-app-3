@@ -235,7 +235,7 @@ def test_launcher_auto_opens_browser_once_per_boot(monkeypatch):
     monkeypatch.setattr(launcher, "ensure_backend", lambda force_restart=False: 8000)
     monkeypatch.setattr(launcher, "ensure_frontend", lambda api, force_restart=False: 5173)
     monkeypatch.setattr(launcher, "open_browser", lambda: opened.append(1))
-    monkeypatch.setattr(appctl, "app_tab_open", lambda: False)
+    monkeypatch.setattr(appctl, "app_tab_open", lambda **k: False)
     launcher.main()
     launcher.main()
     assert opened == [1] and rt["browser_boot"] == 5000.0
@@ -257,12 +257,30 @@ def test_launcher_does_not_open_second_tab(monkeypatch):
     monkeypatch.setattr(launcher, "ensure_backend", lambda force_restart=False: 8000)
     monkeypatch.setattr(launcher, "ensure_frontend", lambda api, force_restart=False: 5173)
     monkeypatch.setattr(launcher, "open_browser", lambda: opened.append(1))
-    monkeypatch.setattr(appctl, "app_tab_open", lambda: True)
+    monkeypatch.setattr(appctl, "app_tab_open", lambda **k: True)
     monkeypatch.setattr(appctl, "request_tab_refresh", lambda: refreshed.append(1) or True)
     for argv in (["launcher.py", "auto"], ["launcher.py"]):
         monkeypatch.setattr(launcher.sys, "argv", argv)
         launcher.main()
     assert opened == [] and refreshed == [1, 1] and rt["browser_boot"] == 5000.0
+
+
+def test_open_or_refresh_tab_leaves_a_line_in_launcher_log(monkeypatch):
+    """ブラウザで開いたとき・タブが開いているので開かなかったときに、launcher.log に1行残す"""
+    import webbrowser
+    lines, opened = [], []
+    monkeypatch.setattr(appctl, "log", lambda name, msg: lines.append((name, msg)))
+    monkeypatch.setattr(appctl, "frontend_url", lambda: "http://localhost:5173")
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(appctl, "app_tab_open", lambda **k: False)
+    launcher.open_or_refresh_tab()
+    assert opened == ["http://localhost:5173"]
+    assert lines == [("launcher.log", "ブラウザでアプリを開きました: http://localhost:5173")]
+    lines.clear()
+    monkeypatch.setattr(appctl, "app_tab_open", lambda **k: True)
+    monkeypatch.setattr(appctl, "request_tab_refresh", lambda: True)
+    launcher.open_or_refresh_tab()
+    assert opened == ["http://localhost:5173"] and len(lines) == 1 and "開きません" in lines[0][1]
 
 
 def test_app_tab_open_waits_for_restored_tab(monkeypatch):
@@ -284,6 +302,152 @@ def test_app_tab_open_waits_for_restored_tab(monkeypatch):
         raise OSError("refused")
     monkeypatch.setattr(appctl, "api_get", down)
     assert appctl.app_tab_open(sleep=slept.append) is False          # 本体に聞けない＝今までどおり開く
+
+
+def test_app_tab_open_only_counts_tab_on_current_port(monkeypatch):
+    """2026-12-04：画面の番号が変わった（5173 → 5174）なら、古い番号のタブではつながらないので開く側"""
+    slept = []
+    monkeypatch.setattr(appctl, "frontend_port", lambda: 5174)
+    monkeypatch.setattr(appctl, "boot_time", lambda: 1000.0)
+    monkeypatch.setattr(appctl, "api_get", lambda path, timeout=3: {"age_sec": 3, "port": 5173, "uptime_sec": 999})
+    assert appctl.app_tab_open(sleep=slept.append) is False
+    monkeypatch.setattr(appctl, "api_get", lambda path, timeout=3: {"age_sec": 3, "port": 5174, "uptime_sec": 999})
+    assert appctl.app_tab_open(sleep=slept.append) is True
+    monkeypatch.setattr(appctl, "api_get", lambda path, timeout=3: {"age_sec": 3, "port": None, "uptime_sec": 999})
+    assert appctl.app_tab_open(sleep=slept.append) is True    # 番号を送らない前の版のタブ
+
+
+def test_app_tab_open_after_backend_restart(monkeypatch):
+    """本体を起動し直した直後：前の本体の知らせ（before_start）だけでは「開いている」としない（止めている間に閉じたかもしれない：
+    stop_all all のあとブラウザを閉じてすぐ start_all）。この PC の起動のあとに受けていたなら、タブが読み直して知らせてくるまで
+    TAB_RESTART_WAIT_SEC まで待つ。前の起動の知らせなら今までどおり TAB_WAIT_SEC"""
+    slept = []
+    monkeypatch.setattr(appctl, "frontend_port", lambda: 5173)
+    monkeypatch.setattr(appctl, "boot_time", lambda: 1000.0)
+    # 前の本体が40秒前に知らせを受けていたが、タブは閉じられていた：待ってから開く側
+    up0 = iter(range(0, 200))
+    monkeypatch.setattr(appctl, "api_get", lambda path, timeout=3: {
+        "age_sec": 40, "port": 5173, "before_start": True, "seen_wall": 5000.0, "uptime_sec": next(up0)})
+    assert appctl.app_tab_open(sleep=slept.append) is False and len(slept) == appctl.TAB_RESTART_WAIT_SEC
+    slept.clear()
+    # 前の本体の知らせは古い（10分前）がこの起動のあと：40秒目にタブが知らせてきた
+    uptime = iter(range(0, 100))
+
+    def restarted(path, timeout=3):
+        u = next(uptime)
+        if u < 40:
+            return {"age_sec": 600, "port": 5173, "before_start": True, "seen_wall": 4000.0, "uptime_sec": u}
+        return {"age_sec": 0.5, "port": 5173, "before_start": False, "seen_wall": None, "uptime_sec": u}
+    monkeypatch.setattr(appctl, "api_get", restarted)
+    assert appctl.app_tab_open(sleep=slept.append) is True and len(slept) == 40
+    # 知らせが前の起動（PC を切る前）のものなら、長くは待たない
+    uptime2 = iter(range(0, 200))
+    monkeypatch.setattr(appctl, "api_get", lambda path, timeout=3: {
+        "age_sec": 90000, "port": 5173, "before_start": True, "seen_wall": 500.0, "uptime_sec": next(uptime2)})
+    slept.clear()
+    assert appctl.app_tab_open(sleep=slept.append) is False and len(slept) == appctl.TAB_WAIT_SEC
+    # この起動のあとでも、タブが来なければ TAB_RESTART_WAIT_SEC で開く側
+    uptime3 = iter(range(0, 200))
+    monkeypatch.setattr(appctl, "api_get", lambda path, timeout=3: {
+        "age_sec": 600, "port": 5173, "before_start": True, "seen_wall": 4000.0, "uptime_sec": next(uptime3)})
+    slept.clear()
+    assert appctl.app_tab_open(sleep=slept.append) is False and len(slept) == appctl.TAB_RESTART_WAIT_SEC
+
+
+def test_launcher_releases_its_lock_before_waiting_for_a_tab(monkeypatch):
+    """タブを待つ（最大75秒）前に起動役のロックを外す：見守りが制限のワーカーを起こすのを遅らせない。
+    ブラウザを開くかの判断は別のロック（browser）で1本だけ"""
+    events, rt = [], {}
+
+    class Lock:
+        def __init__(self, name):
+            self.name = name
+
+    def acquire(name, wait_sec=0):
+        events.append(("acquire", name))
+        return Lock(name)
+    monkeypatch.setattr(launcher.sys, "argv", ["launcher.py"])
+    monkeypatch.setattr(appctl.VENV_PY.__class__, "exists", lambda self: True)
+    monkeypatch.setattr(appctl, "acquire_lock", acquire)
+    monkeypatch.setattr(appctl, "release_lock", lambda f: events.append(("release", f.name)))
+    monkeypatch.setattr(appctl, "read_runtime", lambda: dict(rt))
+    monkeypatch.setattr(appctl, "write_runtime", lambda **kw: rt.update(kw) or rt)
+    monkeypatch.setattr(appctl, "boot_time", lambda: 5000.0)
+    for name in ("ensure_guard_task", "ensure_workers", "ensure_widget", "ensure_notice"):
+        monkeypatch.setattr(launcher, name, lambda *a, **k: None)
+    monkeypatch.setattr(launcher, "ensure_backend", lambda force_restart=False: 8000)
+    monkeypatch.setattr(launcher, "ensure_frontend", lambda api, force_restart=False: 5173)
+    monkeypatch.setattr(launcher, "open_or_refresh_tab", lambda **k: events.append(("tab", "")))
+    launcher.main()
+    assert events == [("acquire", "launcher"), ("release", "launcher"), ("acquire", "browser"), ("tab", "")]
+    assert rt["browser_boot"] == 5000.0
+    # ほかの起動役がブラウザの判断中なら開かない
+    events.clear()
+    monkeypatch.setattr(appctl, "acquire_lock", lambda name, wait_sec=0: None if name == "browser" else Lock(name))
+    launcher.main()
+    assert ("tab", "") not in events
+
+
+def test_open_after_wait_relocks_and_rechecks(monkeypatch):
+    """タブを待ったあと開く前に、起動役のロックを取り直し、stop_all all・その間に来たタブの知らせを確かめ直す。
+    ロックが取れなければ開かない（restart_all・launcher backend・stop_all と重なっても余分なタブを開かない）"""
+    opened, events = [], []
+    answers = []
+
+    class Lock:
+        pass
+
+    def tab_open(**k):
+        answers.append(k)
+        return len(answers) > 1 and second[0]
+    monkeypatch.setattr(launcher, "open_browser", lambda: opened.append(1))
+    monkeypatch.setattr(appctl, "app_tab_open", tab_open)
+    monkeypatch.setattr(appctl, "request_tab_refresh", lambda: True)
+    monkeypatch.setattr(appctl, "release_lock", lambda f: events.append("release"))
+    monkeypatch.setattr(appctl, "acquire_lock", lambda name, wait_sec=0: events.append((name, wait_sec)) or Lock())
+    monkeypatch.setattr(appctl, "stopped_by_user", lambda: False)
+    second = [False]
+    launcher.open_or_refresh_tab(relock=True)
+    assert opened == [1] and events == [("launcher", launcher.RELOCK_WAIT_SEC), "release"]
+    assert answers[1] == {"wait_sec": 0, "restart_wait": False}
+    # 待つ間にタブが知らせてきた（restart_all のあとの読み直し）：開かない
+    opened.clear()
+    answers.clear()
+    second[0] = True
+    launcher.open_or_refresh_tab(relock=True)
+    assert opened == []
+    # stop_all all で止められた：開かない
+    answers.clear()
+    second[0] = False
+    monkeypatch.setattr(appctl, "stopped_by_user", lambda: True)
+    launcher.open_or_refresh_tab(relock=True)
+    assert opened == []
+    # 起動役のロックが取れない（restart・backend が動いている）：開かない
+    monkeypatch.setattr(appctl, "stopped_by_user", lambda: False)
+    monkeypatch.setattr(appctl, "acquire_lock", lambda name, wait_sec=0: None)
+    answers.clear()
+    launcher.open_or_refresh_tab(relock=True)
+    assert opened == []
+
+
+def test_app_tab_open_recheck_does_not_extend_wait(monkeypatch):
+    slept = []
+    monkeypatch.setattr(appctl, "frontend_port", lambda: 5173)
+    monkeypatch.setattr(appctl, "boot_time", lambda: 1000.0)
+    monkeypatch.setattr(appctl, "api_get", lambda path, timeout=3: {
+        "age_sec": 600, "port": 5173, "before_start": True, "seen_wall": 4000.0, "uptime_sec": 1})
+    assert appctl.app_tab_open(wait_sec=0, sleep=slept.append, restart_wait=False) is False and slept == []
+
+
+def test_release_lock_lets_others_take_it():
+    first = appctl.acquire_lock("unit-test", wait_sec=0)
+    assert first is not None
+    assert appctl.acquire_lock("unit-test", wait_sec=0) is None
+    appctl.release_lock(first)
+    again = appctl.acquire_lock("unit-test", wait_sec=0)
+    assert again is not None
+    appctl.release_lock(again)
+    appctl.release_lock(object())   # ロックでないものを渡しても止まらない
 
 
 def test_stop_process_reports_whether_it_ended():

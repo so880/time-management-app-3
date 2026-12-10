@@ -7,7 +7,7 @@ import { EXEMPT_RULES_FALLBACK } from '../../lib/constants.js'
 import { addDays, hmOf, ymd } from '../../lib/format.js'
 import { refreshGateStatus, useGateStatus, usePolicy } from '../../lib/sharedPoll.js'
 import { usePolling } from '../../lib/usePolling.js'
-import { errorText, useAsyncAction } from '../../lib/useAsyncAction.js'
+import { runAction, useAsyncAction } from '../../lib/useAsyncAction.js'
 import { confirmDialog } from '../../lib/confirm.js'
 
 // いまから offsetMin 分後の "HH:MM"
@@ -78,7 +78,7 @@ function ExemptionSection({ showToast }) {
               {(r.status === 'pending' || r.status === 'approved') && (
                 <button type="button" className="small" onClick={async () => {
                   if (!await confirmDialog('この申請を取り下げますか？')) return
-                  try { await api.cancelExemption(r.id); await load() } catch (e) { showToast?.(errorText(e)) }
+                  await runAction(showToast, async () => { await api.cancelExemption(r.id); await load() })
                 }}>取り下げ</button>
               )}
             </div>

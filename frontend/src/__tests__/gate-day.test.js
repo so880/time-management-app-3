@@ -1,7 +1,7 @@
 // 解除の条件（unlockConds）・1 日の形（dayModel）・小窓の経過（widgetStatus）・習慣の通知（habitStage）・
 // 「今日」のまとめと記録（DaySummary.checkRules・RecordDay.buildColumns / placeLabels）
 import { describe, expect, it } from 'vitest'
-import { condModel, gateProgress, habitState, studyGoalMet } from '../screens/home/unlockConds.js'
+import { condModel, gateProgress, habitState } from '../screens/home/unlockConds.js'
 import { dayModel } from '../screens/today/dayModel.js'
 import { elapsedSec, nextTickDelayMs } from '../lib/widgetStatus.js'
 import { habitStage } from '../lib/useHabitNotifier.js'
@@ -73,11 +73,9 @@ describe('unlockConds', () => {
     expect(m.studyOk).toBe(true)
     expect(m.inWindow).toBe(true)
   })
-  it('studyGoalMet：goal_met が無い古い本体は分数で比べる（目標 0 は未達成）', () => {
-    expect(studyGoalMet({}, 180, 180)).toBe(true)
-    expect(studyGoalMet({}, 179, 180)).toBe(false)
-    expect(studyGoalMet({}, 10, 0)).toBe(false)
-    expect(studyGoalMet({ goal_met: false }, 999, 180)).toBe(false)   // 本体の判定（日付の確認を含む）を優先
+  it('condModel：勉強の ✓ は本体の goal_met だけ（画面の分数では決めない）', () => {
+    expect(condModel({ gate: { ...gate, goal_met: false }, todayMin: 999, target: 180, nowMin: 600 }).studyOk).toBe(false)
+    expect(condModel({ gate: { ...gate, goal_met: true }, todayMin: 0, target: 180, nowMin: 600 }).studyOk).toBe(true)
   })
 })
 

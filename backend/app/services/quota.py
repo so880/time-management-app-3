@@ -31,7 +31,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import clock, crud, models, policy
+from .. import clock, crud, models, policy, textnorm
 from . import habit_options, presence
 
 KINDS = (models.KIND_MUST, models.KIND_HABIT, models.KIND_PERIODIC)
@@ -84,11 +84,6 @@ def mark_done(db: Session, item_id: int, day: str, level: str, at: str | None = 
         db.flush()
     elif row.level != "full" and level == "full":
         row.level = "full"
-
-
-def delete_with_completions(db: Session, item: models.TodoItem) -> None:
-    """項目を消す。完了記録は外部キーの ON DELETE CASCADE で DB が一緒に消す。commit は呼び出し側"""
-    db.delete(item)
 
 
 def habit_items(db: Session) -> list:
@@ -259,6 +254,91 @@ def gate_habit_titles(db: Session, day: str, settings: dict | None = None) -> se
             if not habit_options.is_record_only(settings, it, day)}
 
 
+KEY_RENAMES = "habit_renames"   # 今日、名前を変えた習慣 {"date": 日付, "map": {古い名前: 新しい名前}}（表は増やさない）
+
+
+KIND_LABEL = {models.KIND_HABIT: "習慣", models.KIND_MUST: "必須", models.KIND_PERIODIC: "週単位のやること"}
+
+
+def name_key(title: str) -> str:
+    """名前の比べ方：前後の空白・空白の連続・全角半角・大文字小文字の違いをそろえる（textnorm.dedup_text）"""
+    return textnorm.dedup_text(title)
+
+
+def title_conflict(db: Session, title: str, kind: str, item_id: int | None = None, must_date: str | None = None,
+                   day: str | None = None) -> str:
+    """その名前が別のやることとぶつかるか（2026-12-01 点検：同じ名前の習慣で、同じ計測の分を2つの完了に使えた）。
+    比べる相手：習慣はすべて（無効のものも。有効に戻したときに同じ名前が2つにならないように）・
+    週単位のやること（有効なもの）・その日（必須はその日付、ほかは今日）の有効な必須。ぶつかれば理由の文、無ければ空"""
+    key = name_key(title)
+    if not key:
+        return ""
+    day = day or clock.today_str()
+    rows = db.execute(select(models.TodoItem)).scalars().all()
+    for it in rows:
+        if item_id is not None and it.id == item_id:
+            continue
+        if it.kind == models.KIND_MUST and (not it.enabled or it.date != (must_date or day)):
+            continue
+        if it.kind == models.KIND_PERIODIC and not it.enabled:
+            continue
+        if name_key(it.title) == key:
+            return (f"「{it.title}」と同じ名前の{KIND_LABEL.get(it.kind, 'やること')}があります。別の名前にしてください"
+                    "（同じ名前だと、同じ計測の分が2つに数えられてしまうため）")
+    return ""
+
+
+def habit_logs_named(db: Session, title: str, day: str | None = None) -> bool:
+    """今日、その名前（空白・全角半角をそろえて）の PC のタイマーの勉強の記録があるか"""
+    day = day or clock.today_str()
+    key = name_key(title)
+    return any(name_key(n) == key for n in habit_minutes_on(db, day))
+
+
+def note_habit_rename(db: Session, item: models.TodoItem, old: str, new: str, day: str | None = None) -> int:
+    """習慣の名前を変えた（2026-12-01：計測中に名前を変えると、古い名前の記録が新しい習慣に数えられなかった）。
+    今日の古い名前の PC のタイマーの記録を新しい名前に付け替え、計測中の小窓が古い名前で記録してきても
+    新しい名前で書けるよう、今日だけの付け替えの表を残す（settings。表は増やさない）。付け替えた記録の数を返す。
+    commit は呼び出し側"""
+    day = day or clock.today_str()
+    old, new = (old or "").strip(), (new or "").strip()
+    if item.kind != models.KIND_HABIT or not old or not new or old == new:
+        return 0
+    # 名前がほかのやることとぶつかる・今日もう完了している習慣：記録を付け替えない（同じ分を2つの完了に使わせない。
+    # 完了は項目の番号で残っている）
+    if title_conflict(db, new, item.kind, item_id=item.id, day=day):
+        return 0
+    done = completion(db, item.id, day)
+    if done is not None and done.level == "full":
+        return 0
+    nxt = (date_cls.fromisoformat(day) + timedelta(days=1)).isoformat()
+    rows = db.execute(select(models.ActivityLog).where(
+        models.ActivityLog.date >= day, models.ActivityLog.date < nxt, models.ActivityLog.content == old,
+        models.ActivityLog.category.like("%勉強%"))).scalars().all()
+    for r in rows:
+        r.content = new
+    raw = crud.get_setting(db, KEY_RENAMES)
+    m = dict(raw.get("map") or {}) if isinstance(raw, dict) and raw.get("date") == day else {}
+    m = {k: (new if v == old else v) for k, v in m.items()}   # 2回目の変更：前の古い名前も新しい名前へ
+    m[old] = new
+    crud.set_setting(db, KEY_RENAMES, {"date": day, "map": m})
+    return len(rows)
+
+
+def resolve_habit_title(db: Session, title: str, day: str | None = None) -> str:
+    """今日名前を変えた習慣の古い名前なら新しい名前（その名前の習慣が今日も無いときだけ）。ほかはそのまま"""
+    name = (title or "").strip()
+    raw = crud.get_setting(db, KEY_RENAMES)
+    day = day or clock.today_str()
+    if not name or not isinstance(raw, dict) or raw.get("date") != day:
+        return title
+    new = (raw.get("map") or {}).get(name)
+    if not new:
+        return title
+    titles = {it.title for it in habits_for_date(db, day)}
+    return new if name not in titles and new in titles else title
+
+
 def habit_minutes_on(db: Session, day: str, credited: bool = False) -> dict[str, int]:
     """その日に PC のタイマーで計測した「勉強」の記録の分数を名前ごとに合計する {名前: 分}（読むだけ）。
     credited=True なら、そのうちカメラで席にいた分（数える分。crud.counted_minutes_col）の合計。
@@ -327,7 +407,7 @@ def auto_complete_habit_by_study(db: Session, title: str, pending_minutes: int =
     t = clock.today_str(now)
     if is_phone_title(title):
         return ""   # スマホから始めた計測では習慣を完了にしない（決定 B）
-    name = (title or "").strip()
+    name = resolve_habit_title(db, title, t).strip()   # 計測中に名前を変えた習慣
     settings = crud.get_all_settings(db)
     for it in habits_for_date(db, t):
         if it.title != name:
@@ -394,7 +474,7 @@ def sync_periodic(db: Session, tasks: list[dict]) -> None:
     }
     for title, it in existing.items():
         if title not in wanted:
-            delete_with_completions(db, it)
+            db.delete(it)   # 完了記録は外部キーの ON DELETE CASCADE で DB が一緒に消す
     for i, (title, every) in enumerate(wanted.items()):
         it = existing.get(title)
         if it is None:
@@ -490,4 +570,4 @@ def delete_item_by_id(db: Session, item: models.TodoItem) -> None:
     """やることを1件消す（制限中は解放条件に入っているものは 423。commit は呼び出し側）"""
     if counts_for_gate(db, item):
         deny_if_locked(db, "解放条件に入っている項目を削除すること")
-    delete_with_completions(db, item)
+    db.delete(item)   # 完了記録は外部キーの ON DELETE CASCADE で DB が一緒に消す

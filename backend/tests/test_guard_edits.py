@@ -87,8 +87,8 @@ def test_locked_habit_cannot_be_weakened(db):
     _locked(todo_api.update_item, h.id, _body(h, weekdays=[clock.today().weekday()]), db)   # 曜日を減らす
     _locked(todo_api.update_item, h.id, _body(h, kind="periodic"), db)        # 種類を変える
     _locked(todo_api.delete_item, h.id, db)
-    from app import life_api
-    _locked(life_api.delete_habit, "英語", db)
+    from app import life_habits
+    _locked(life_habits.delete_habit, "英語", db)
     # 延ばす・名前を変えるのは通る
     todo_api.update_item(h.id, _body(h, end="11:30"), db)
     todo_api.update_item(h.id, _body(h, title="英語（リスニング）", end="11:30"), db)

@@ -1,14 +1,14 @@
 // 起動時の「やることを決める」画面：その日に初めて開いたとき全画面で出す。
 // - 昨日までの未完了（必須＋期限つきルーレット項目）を1件ずつ行にして並べる
 // - 締切が今日・明日・期限切れ → 必須に自動格上げ（固定）。締切がその先 → ルーレット項目
-// - Notion の作業予定に今日が入っているやること（setup.work_today）は、スイッチで必須に入れられる
+// - シートの今日やる分（自動）は読むだけで出す（選ばない・解除の条件には入らない。Notion の作業予定の欄は 2026-12-03 に外した）
 // - 「今日を始める」で確定（空でも可）。settings.day_setup_date に今日が入り、同じ日は二度と出ない
 // 画面の形は 2列（左＝決めるもの、右＝今日の予定。2026-11-09 依頼者が選んだ形。daysetup/Layout.jsx）
 // 決まりはこのファイルの useDaySetup と lib/daySetup.js
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import * as api from '../api.js'
 import { useAsyncAction } from '../lib/useAsyncAction.js'
-import { countMust, countRoulette, groupRows, toggleWork, workState } from '../lib/daySetup.js'
+import { countMust, countRoulette, groupRows } from '../lib/daySetup.js'
 import Layout from './daysetup/Layout.jsx'
 
 let seq = 0
@@ -26,11 +26,15 @@ function useDaySetup(setup, showToast, onDone) {
   const [run, busy] = useAsyncAction(showToast)   // 確定の実行中は 2 回目を受け付けない
   const today = setup.date
   const tomorrow = setup.tomorrow
-  const allWork = useMemo(() => setup.work_today ?? [], [setup.work_today])
-  const workIds = useMemo(() => new Set(allWork.map((w) => w.asg_id)), [allWork])
-  const groups = useMemo(() => groupRows(rows, tomorrow, workIds), [rows, tomorrow, workIds])
-  // 作業予定のうち締切が近いもの（自動で必須）は「締切が近いもの」に出るので、ここでは重ねて出さない
-  const work = useMemo(() => allWork.filter((w) => !workState(rows, w, tomorrow).forced), [allWork, rows, tomorrow])
+  const groups = useMemo(() => groupRows(rows, tomorrow), [rows, tomorrow])
+  // シートの今日やる分（読むだけ）。開いたときに読み直しを頼む（読めなければ本体の写し）
+  const [sheet, setSheet] = useState(null)
+  useEffect(() => {
+    let alive = true
+    api.refreshSheet().catch(() => api.getSheetView())
+      .then((v) => { if (alive) setSheet(v) }).catch(() => {})
+    return () => { alive = false }
+  }, [])
   const nMust = countMust(rows, tomorrow)
   const nRoulette = countRoulette(rows)
 
@@ -53,7 +57,6 @@ function useDaySetup(setup, showToast, onDone) {
   }
   const addRow = () => setRows((rs) => [...rs, blankRow()])
   const addPasted = (lines) => setRows((rs) => [...rs, ...lines.map((t) => blankRow(t))])
-  const setWork = (w, on) => setRows((rs) => toggleWork(rs, w, on, tomorrow))
 
   const submit = () => run(async () => {
     const body = rows
@@ -67,8 +70,8 @@ function useDaySetup(setup, showToast, onDone) {
     + (doneRows.length ? `・完了にした ${r.result?.done ?? doneRows.length} 件` : ''), '確定できませんでした')
 
   return {
-    setup, today, tomorrow, rows, tags, work, groups, doneRows, nMust, nRoulette, busy,
-    update, remove, markDone, undoDone, isCarried, addRow, addPasted, setWork, submit,
+    setup, today, tomorrow, rows, tags, sheet, groups, doneRows, nMust, nRoulette, busy,
+    update, remove, markDone, undoDone, isCarried, addRow, addPasted, submit,
   }
 }
 

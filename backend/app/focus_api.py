@@ -10,10 +10,10 @@ import random
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from . import clock, crud, life_api, logic, models, schemas, sessions, widget_sessions
+from . import clock, crud, life_assignments, logic, models, schemas, sessions, widget_sessions, widget_state
 from .config import SOS_LIST
 from .database import get_db
-from .services import gate, quota
+from .services import counting, gate, quota, roulette_sheet, sheet_view
 
 router = APIRouter()
 
@@ -109,18 +109,28 @@ def create_log(body: schemas.LogBody, db: Session = Depends(get_db)):
             minutes = allowed
         if minutes <= 0:
             db.commit()   # 区間を「使用済み」にしたことは保存する
-            return {"ok": True, "habit_level": "", "recorded_minutes": 0}
+            # reason：short＝1分未満の計測（本体の不調ではない）／unverified＝本体が計測を確かめられなかった
+            # （小窓と本体のつながりが切れていた等）。小窓はこれで文を変える（2026-12-01）
+            return {"ok": True, "habit_level": "", "recorded_minutes": 0,
+                    "reason": "short" if intervals else "unverified"}
+        # シートのやること：小窓が選んだ ID（widget_pick）か、アプリのシートの行の ▶ で始めたときに覚えた ID
+        sheet_id, via = (body.sheet_task_id, "widget_pick") if body.sheet_task_id else \
+            widget_state.take_sheet_pick(body.content)
         rec = sessions.record_session(db, category=body.category, content=body.content, minutes=minutes,
                                       end_ts=end_ts, note=note, bgm=body.bgm, intervals=intervals,
-                                      details=body.model_dump(include=set(sessions.DETAIL_KEYS)))
+                                      details=body.model_dump(include=set(sessions.DETAIL_KEYS)),
+                                      sheet_task_id=sheet_id, started_via=via)
+        # 計測 ○分のうち数えた ○分と、数えなかった内訳（小窓が記録したあとの文に使う。services/counting）
+        counted = counting.summary(db, rec.intervals, rec.minutes, rec.credited)
         gate.publish_gate(db)  # 解放判定を更新（勉強目標は数える分＝席にいた分で変わる）
         db.commit()
+        sessions.note_last_record(body.content, end_ts, counted, source="widget")
         sessions.bump_record_rev()   # 画面に「記録が増えた」と知らせる（widget/status の rev）
     except Exception:
         db.rollback()   # 「使用済み」の写しも捨てる（メモリの記録は commit された内容のまま。widget_sessions）
         raise
     return {"ok": True, "habit_level": rec.habit_level, "recorded_minutes": minutes,
-            "credited_minutes": rec.credited}
+            "credited_minutes": rec.credited, "counted": counted}
 
 
 # ---------- ゲーム解放 ----------
@@ -141,40 +151,108 @@ def game_status(db: Session = Depends(get_db)):
 
 
 # ---------- ルーレット ----------
+def _live_task(db: Session) -> tuple[set[str], set[str]]:
+    """いま計測している項目の名前とシートの ID（小窓・集中モード）。ルーレットに出さない（2026-12-07 決定 4）。
+    見方は sheet_sync.measuring_ids と同じ（小窓は止めている途中・自動のタイマーを除く／集中モードは start_time のある active。
+    状態の行を1回読むだけの crud.focus_view を使う）"""
+    names: set[str] = set()
+    ids: set[str] = set()
+    w = widget_state.widget
+    now = clock.timestamp()
+    if w.measuring(now) and not w.stopping(now) and not w.auto_id and w.task:
+        names.add(w.task.removeprefix("📱 ").strip())
+        sid = widget_state.peek_sheet_pick(w.task)
+        if sid:
+            ids.add(sid)
+    st = crud.focus_view(db)
+    cur = st.get("current_task") or {}
+    if st.get("page") == "active" and cur and st.get("start_time"):
+        names.add(str(cur.get("タスク") or "").strip())
+        if cur.get("sheet_task_id"):
+            ids.add(str(cur["sheet_task_id"]))
+    names.discard("")
+    return names, ids
+
+
+def _roulette_inputs(db: Session) -> dict:
+    """抽選に渡す候補（今日の必須の未完了・ルーレット項目・シートの行。決まりは logic.roulette_candidates）"""
+    names, ids = _live_task(db)
+    return {"must": quota.must_unfinished_titles(db),                  # 未完了の必須があれば勉強はそこから
+            "items": life_assignments.roulette_pool_items(db),          # ルーレット項目（未完了・有効。重点は3倍）
+            "sheet": roulette_sheet.sheet_rows(sheet_view.view(db), names, ids),   # シート（出さない行は除く）
+            "live": sorted(names)}                                      # 計測中の名前は必須・項目も出さない
+
+
+def _pool_view(row: models.DailyState, inputs: dict) -> dict:
+    """画面の「次の1つ」に出す、いまの段と候補（リールに並べる名前・段ごとの件数。読むだけ）"""
+    stage, cands, counts = logic.roulette_candidates(row.mock_exam_done, **inputs)
+    return {"stage": stage, "label": logic.STAGE_LABEL.get(stage, ""),
+            "items": [{k: c.get(k) for k in ("title", "weight", "stage", "sheet_task_id", "kind", "days_left", "reasons",
+                                            "today_min", "per_day", "focus")} for c in cands[:40]],
+            "count": len(cands),
+            "stages": [{"stage": s, "label": logic.STAGE_LABEL[s], "count": counts.get(s, 0)} for s in sorted(logic.STAGE_LABEL)]}
+
+
+@router.get("/api/roulette/pool")
+def roulette_pool(db: Session = Depends(get_db)):
+    """いまルーレットを回したら出る段と候補（読むだけ。抽選はしない）"""
+    return _pool_view(crud.get_or_create_state(db), _roulette_inputs(db))
+
+
 @router.post("/api/roulette/roll")
 def roulette_roll(db: Session = Depends(get_db)):
-    """ルーレットを回す"""
+    """ルーレットを回す（回し直しもできる。集中モードは始めない）"""
     row = crud.get_or_create_state(db)
     game_ok = can_game(db)
+    inputs = _roulette_inputs(db)
     options = logic.roll_once(
         crud.get_all_settings(db),
         last_was_refresh=row.last_was_refresh,
         force_study_only=row.force_study_only,
         mock_exam_done=row.mock_exam_done,
         can_game=game_ok,
-        must=quota.must_unfinished_titles(db),  # 未完了の必須があれば勉強はそこから
-        items=life_api.roulette_pool_items(db),    # ルーレット項目（未完了・有効。重点は3倍）
+        **inputs,
     )
+    pool = _pool_view(row, inputs)
     crud.update_state(db, {"rolled_options": options})
     db.commit()
     return {
         "options": options,
         "study_only": row.last_was_refresh or row.force_study_only,
         "can_game": game_ok,
+        "pool": pool,
     }
+
+
+def deny_if_timer_running(db: Session) -> None:
+    """集中モードを始めてよいか。小窓の手のタイマーが計測中・集中モードがすでに動いているなら 409（日本語の理由）。
+    同じ時間を2つの計測で二重に数えない・先の計測の経過を消さない（2026-12-01）。
+    自動のタイマーの間は始めてよい（自動の計測は集中モードの開始の時刻で止まる：services/autotimer）"""
+    st = crud.state_view(db)
+    cur = st.get("current_task") or {}
+    if st.get("page") == "active" and cur and st.get("start_time"):
+        raise HTTPException(status_code=409, detail=f"集中モードで「{cur.get('タスク') or '計測'}」を計測中です。"
+                                                    "終了して記録してから始めてください")
+    w = widget_state.widget
+    if w.measuring() and not w.auto_id:
+        raise HTTPException(status_code=409, detail=f"小窓で「{w.task or 'タスク未選択'}」を計測中です。"
+                                                    "小窓のタイマーを止めてから始めてください")
 
 
 @router.post("/api/roulette/choose")
 def roulette_choose(body: schemas.ChooseBody, db: Session = Depends(get_db)):
-    """実行タスクを選んで集中モードを開始"""
+    """実行タスクを選んで集中モードを開始（小窓の手のタイマーの計測中・集中モード中は 409：deny_if_timer_running）"""
+    deny_if_timer_running(db)
     duration, is_mock = logic.pick_duration(crud.get_all_settings(db), body.category, body.task)
     # 振り返りで「終わった？」を聞く対象：今日の必須、または期限つきのルーレット項目
     is_mustdo = body.category == "勉強" and (
         body.task in quota.must_unfinished_titles(db)
-        or any(a.title == body.task for a in life_api.due_items(db)))
+        or any(a.title == body.task for a in life_assignments.due_items(db)))
     changes = {
         "current_task": {"カテゴリ": body.category, "タスク": body.task,
-                         "duration": duration, "mustdo": is_mustdo},
+                         "duration": duration, "mustdo": is_mustdo,
+                         # シートの行から始めた（記録をそのやることに結び付ける。2026-12-03）
+                         "sheet_task_id": body.sheet_task_id.strip()},
         "start_time": clock.timestamp(),
         "force_study_only": False,
         "last_was_refresh": (body.category == "気分転換"),
@@ -185,6 +263,7 @@ def roulette_choose(body: schemas.ChooseBody, db: Session = Depends(get_db)):
         changes["mock_exam_done"] = True
     row = crud.update_state(db, changes)
     db.commit()
+    widget_state.forget_stop()
     return crud.state_to_dict(row, db)
 
 
@@ -197,16 +276,20 @@ def task_finish(db: Session = Depends(get_db)):
     now = clock.now()
     em = elapsed_minutes(row, now.timestamp())
     rec = sessions.record_session(db, category=task["カテゴリ"], content=task["タスク"], minutes=em,
-                                  end_ts=now.timestamp(), now=now)
+                                  end_ts=now.timestamp(), now=now, sheet_task_id=str(task.get("sheet_task_id") or ""))
+    counted = counting.summary(db, rec.intervals, rec.minutes, rec.credited)
     row = crud.update_state(db, {
         "pending_review": {"task": task["タスク"], "cat": task["カテゴリ"],
                            "em": em, "end": now.timestamp(), "mustdo": task.get("mustdo", False),
                            "log_id": rec.logs[-1].id, "today_min": rec.today_minutes,
-                           "habit_done": True},   # 習慣の自動完了は記録の時点で済んでいる
+                           "habit_done": True,   # 習慣の自動完了は記録の時点で済んでいる
+                           # 計測 ○分のうち数えた ○分・数えなかった内訳（ふりかえりに出す。services/counting）
+                           "counted": counted},
         "page": "review",
     })
     gate.publish_gate(db, now)
     db.commit()
+    sessions.note_last_record(task["タスク"], now.timestamp(), counted, source="app")
     return crud.state_to_dict(row, db)
 
 
@@ -217,14 +300,15 @@ def task_shorten(db: Session = Depends(get_db)):
     now = clock.now()
     sessions.record_session(db, category="勉強(短縮修了)", content=task["タスク"],
                             minutes=elapsed_minutes(row, now.timestamp()), end_ts=now.timestamp(),
-                            note="短い課題のため早期修了→再抽選", now=now)
+                            note="短い課題のため早期修了→再抽選", now=now,
+                            sheet_task_id=str(task.get("sheet_task_id") or ""))
     state = gate.publish_gate(db, now)   # いま書いた記録も勉強時間に含めて判定する
+    row = crud.update_state(db, {"current_task": None, "start_time": None})   # 終えた項目を「計測中」として除かない
     options = logic.roll_once(crud.get_all_settings(db), last_was_refresh=False,
                               force_study_only=True,
                               mock_exam_done=row.mock_exam_done,
                               can_game=bool(state["game_unlocked"]),
-                              must=quota.must_unfinished_titles(db),
-                              items=life_api.roulette_pool_items(db))
+                              **_roulette_inputs(db))
     row = crud.update_state(db, {
         "last_was_refresh": False,
         "force_study_only": True,   # 再抽選は勉強のみ表示
@@ -274,23 +358,15 @@ def review_finish(body: schemas.ReviewBody, db: Session = Depends(get_db)):
     row = crud.get_or_create_state(db)
     pr = crud.state_to_dict(row, db).get("pending_review") or {}
     details = body.model_dump(include=set(sessions.DETAIL_KEYS)) if body.save_details else {}
-    if pr.get("log_id"):
-        if body.save_details:
-            sessions.add_details(db.get(models.ActivityLog, pr["log_id"]), details)
-        if not pr.get("habit_done") and sessions.counts_for_habit(pr.get("cat", "")) and pr.get("task"):
-            # 習慣の自動完了を「終了」の時点でしていなかった古い形のふりかえり（今日の分だけ数える）
-            # 記録は「終了」で書いてあるので、合計（habit_minutes_on）に入っている
-            quota.auto_complete_habit_by_study(db, pr["task"], 0)
-    elif pr.get("task"):
-        # 2026-11-06 より前の「終了」で、まだ記録していないもの：ここで記録する（時間を失わないため）
-        sessions.record_session(db, category=pr.get("cat", ""), content=pr["task"], minutes=int(pr.get("em", 0)),
-                                end_ts=float(pr.get("end") or clock.timestamp()), details=details)
+    # 記録と習慣の自動完了は「終了」（task_finish）で済んでいる（log_id・habit_done が必ずある）
+    if pr.get("log_id") and body.save_details:
+        sessions.add_details(db.get(models.ActivityLog, pr["log_id"]), details)
     # 「終わった」と答えていたら、今日の必須（todo_items）に完了記録を付ける
     # 本体が記録した「必須だったか」（pr["mustdo"]）も確認する（画面から送られる値だけを信用しない）
     if body.remove_mustdo and pr.get("mustdo") and pr.get("task"):
         quota.complete_by_title(db, pr["task"], "full")
         # 同名の期限つきルーレット項目（旧・課題）も完了(100%)にする
-        life_api.complete_assignment_by_label(db, pr["task"])
+        life_assignments.complete_assignment_by_label(db, pr["task"])
     row = crud.update_state(db, {
         "pending_review": None,
         "current_task": None,

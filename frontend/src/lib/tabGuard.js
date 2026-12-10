@@ -10,7 +10,8 @@
 // - 待機中のタブは、本人がそのタブに戻った（見えるようになった・クリックした）ときに読み直して、使う側になる。
 //   本人が操作したときだけ動くので、2枚が勝手に交互に奪い合うことはない
 // - 同時に2枚が使う側を名乗ったら、名乗った時刻（同じなら id）の新しい方が残る
-// - 使っているタブも待機中のタブも PING_MS ごとに本体へ知らせる（/api/tab/ping）。起動役（launcher.py）は
+// - 使っているタブも待機中のタブも PING_MS ごとと、見えるようになったときに本体へ知らせる（/api/tab/ping。本文に画面の番号
+//   port：番号が変わったら古いタブではつながらないので、起動役は今の番号のタブだけを数える。2026-12-04）。起動役（launcher.py）は
 //   これを見て、タブがもう開いていれば新しいタブを開かない。代わりに「最新にして」と頼まれたら（返事の refresh が変わる）、
 //   裏にあるタブは次に本人が戻ったときに読み直す（見ている最中のタブは読み直さない＝入力中のものを消さない）
 //
@@ -23,7 +24,7 @@ export const PING_MS = 20000     // 本体へ「開いている」と知らせ�
 
 // 待機中のタブの表示（何もしなくてよいと分かる短い文）
 export const STANDBY_TITLE = '待機中です（何もしなくて大丈夫です）'
-export const STANDBY_BODY = 'ほかのタブでアプリを使っています。このタブに戻るかクリックすると、最新の状態に読み直して使えます。'
+export const STANDBY_BODY = 'ほかのタブでアプリを使っています。このタブは閉じてもかまいません。このタブに戻るかクリックすると、最新の状態に読み直して使えます。'
 
 export function initialState() {
   return { mode: 'deciding', id: null, claim: null, refreshSeen: null, reloadPending: false, reloading: false }
@@ -101,6 +102,12 @@ export function isLocalHost(hostname) {
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'
 }
 
+// 知らせの本文：このタブの画面の番号（location.port。番号が無い・読めないときは null）
+export function pingBody(port) {
+  const n = Number(port)
+  return { port: Number.isInteger(n) && n > 0 && n <= 65535 ? n : null }
+}
+
 // ブラウザでの組み立て（main.jsx から1回だけ呼ぶ）。onActive：画面を動かす／onStandby：待機の表示にする
 export function startTabGuard({ onActive, onStandby }) {
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -139,12 +146,18 @@ export function startTabGuard({ onActive, onStandby }) {
 
   if (isLocalHost(window.location.hostname)) {
     const ping = () => {
-      fetch('/api/tab/ping', { method: 'POST' })
+      fetch('/api/tab/ping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(pingBody(window.location.port)),
+      })
         .then((res) => (res.ok ? res.json() : null))
         .then((j) => { if (j) run({ type: 'ping', refresh: j.refresh, visible: visible() }) })
         .catch(() => { /* 本体が止まっている間は知らせない（起動役は「タブなし」とみなす） */ })
     }
     ping()
     setInterval(ping, PING_MS)
+    // 見えるようになったらすぐ知らせる（裏の間はブラウザが間引くため、本体の再起動のあとに早く気づいてもらう）
+    document.addEventListener('visibilitychange', () => { if (visible()) ping() })
   }
 }

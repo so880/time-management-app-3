@@ -72,7 +72,7 @@ def test_places():
         assert not (appctl.ROOT / s).exists(), s
 
 
-# フォルダの整理（2026-11）の前の場所・後の場所で起動したプロセスのコマンドライン（venv の pythonw と PATH の pythonw）
+# 今の場所（desktop/）と、フォルダの整理（2026-11）の前の場所で起動したプロセスのコマンドライン（venv の pythonw と PATH の pythonw）
 def _cmdlines(script):
     root = str(appctl.ROOT).lower()
     desk = str(appctl.DESKTOP_DIR).lower()
@@ -85,12 +85,16 @@ def _cmdlines(script):
     }
 
 
-def test_script_matching_new_and_legacy_places():
-    """取り込み直後に古い場所で動いているワーカー・小窓も、新しい場所のものと同じとして見つける（restart で止められる）"""
+def test_script_matching_desktop_only():
+    """desktop/ で動いているワーカー・小窓を見つける。フォルダの整理の前の場所（アプリのフォルダの直下）は、
+    PC の再起動の後に 0 になったので数えない（2026-11-26 に LEGACY_SCRIPT_DIRS を外した）"""
     for script in appctl.WORKERS + appctl.LOCK_WORKERS + (appctl.WIDGET, appctl.NOTICE):
-        for kind, cl in _cmdlines(script).items():
-            assert appctl._is_script(cl, "", script) is True, (kind, script)
-    # 取り違えない：古い場所でも新しい場所でも site_blocker を blocker と数えない
+        cls = _cmdlines(script)
+        assert appctl._is_script(cls["new"], "", script) is True, script
+        assert appctl._is_script(cls["new_path_python"], "", script) is True, script
+        assert appctl._is_script(cls["legacy"], "", script) is False, script
+        assert appctl._is_script(cls["legacy_path_python"], "", script) is False, script
+    # 取り違えない：site_blocker を blocker と数えない
     for cl in _cmdlines("site_blocker.py").values():
         assert appctl._is_script(cl, "", "blocker.py") is False
     # 別のフォルダ（worktree・他のアプリ）の同じ名前は数えない
@@ -99,26 +103,20 @@ def test_script_matching_new_and_legacy_places():
 
 
 def test_script_matching_relative_start():
-    """作業フォルダがアプリのフォルダ・desktop の相対パスの起動も数える。ほかの作業フォルダなら数えない"""
+    """相対パスの起動：作業フォルダが desktop なら "blocker.py"、アプリのフォルダなら "desktop\\blocker.py" を数える。
+    アプリのフォルダの "blocker.py"（前の場所）・ほかの作業フォルダは数えない"""
     root = str(appctl.ROOT).lower()
     desk = str(appctl.DESKTOP_DIR).lower()
-    assert appctl._is_script("pythonw.exe blocker.py", root, "blocker.py") is True
     assert appctl._is_script("pythonw.exe blocker.py", desk, "blocker.py") is True
     assert appctl._is_script("pythonw.exe desktop\\blocker.py", root, "blocker.py") is True
+    assert appctl._is_script("pythonw.exe blocker.py", root, "blocker.py") is False
     assert appctl._is_script("pythonw.exe blocker.py", r"c:\other_app", "blocker.py") is False
-    assert appctl._is_script("pythonw.exe site_blocker.py", root, "blocker.py") is False
+    assert appctl._is_script("pythonw.exe site_blocker.py", desk, "blocker.py") is False
+    assert appctl._is_script("pythonw.exe desktop\\site_blocker.py", root, "blocker.py") is False
 
 
-def test_legacy_matching_can_be_switched_off(monkeypatch):
-    """古い場所の判定は LEGACY_SCRIPT_DIRS の1か所だけ（空にすれば新しい場所だけ）"""
-    monkeypatch.setattr(appctl, "LEGACY_SCRIPT_DIRS", ())
-    cls = _cmdlines("blocker.py")
-    assert appctl._is_script(cls["new"], "", "blocker.py") is True
-    assert appctl._is_script(cls["legacy"], "", "blocker.py") is False
-
-
-def test_find_sees_legacy_and_new_processes(monkeypatch):
-    """find・roots・running・stop_scripts が、古い場所と新しい場所のワーカーを両方見つける（偽のプロセス一覧で）"""
+def test_find_sees_only_desktop_processes(monkeypatch):
+    """find・roots・running・stop_scripts が desktop/ のワーカーを見つけ、前の場所のものは数えない（偽のプロセス一覧で）"""
     cls = _cmdlines("blocker.py")
 
     class FakeProc:
@@ -142,13 +140,13 @@ def test_find_sees_legacy_and_new_processes(monkeypatch):
     monkeypatch.setattr(appctl.psutil, "process_iter", lambda: iter(procs))
     monkeypatch.setattr(appctl, "_self_and_parents", lambda: set())
     found = appctl.find("script", "blocker.py")
-    assert [p.pid for p in found] == [101, 102]
-    assert [p.pid for p in appctl.roots(found)] == [101, 102]
+    assert [p.pid for p in found] == [102]
+    assert [p.pid for p in appctl.roots(found)] == [102]
     assert appctl.running("blocker.py") is True
     stopped = []
     monkeypatch.setattr(appctl, "terminate", lambda ps, logname, label: stopped.extend(p.pid for p in ps))
     appctl.stop_scripts(appctl.LOCK_WORKERS)
-    assert sorted(stopped) == [101, 102, 103]
+    assert sorted(stopped) == [102, 103]
 
 
 def test_backend_and_frontend_matching_only_ours():

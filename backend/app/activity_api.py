@@ -24,23 +24,10 @@ from .services import activity, quota
 router = APIRouter()
 
 
-def _require_local(request: Request) -> None:
-    """PC の中からの要求だけ（スマホ・Tailscale 経由は 403）"""
-    if remote_access.request_is_remote(request):
-        raise HTTPException(status_code=403, detail="PC の中からだけ使えます（スマホからは使えません）")
-
-
-def _require_worker(request: Request) -> None:
-    """webcam_worker からの要求だけ（PC の中から、かつ合言葉が合うもの）"""
-    _require_local(request)
-    if not worker_secret.check(request.headers.get(worker_secret.HEADER)):
-        raise HTTPException(status_code=403, detail="ワーカーの合言葉が違います")
-
-
 # ---------- ワーカー ----------
 @router.get("/api/activity/wanted")
 def get_wanted(request: Request, db: Session = Depends(get_db)):
-    _require_worker(request)
+    worker_secret.require_worker(request)
     return activity.wanted(crud.get_all_settings(db))
 
 
@@ -67,7 +54,7 @@ class SamplesBody(BaseModel):
 
 @router.post("/api/activity/samples")
 def post_samples(body: SamplesBody, request: Request, db: Session = Depends(get_db)):
-    _require_worker(request)
+    worker_secret.require_worker(request)
     res = activity.record_samples(db, [s.model_dump() for s in body.samples])
     db.commit()
     return {"ok": True, **res}
@@ -104,7 +91,7 @@ class EvalBody(BaseModel):
 @router.post("/api/activity/eval")
 def post_eval(body: EvalBody, request: Request, db: Session = Depends(get_db)):
     """評価のラベル（画面が約2秒ごとに送る。"" で止める。画面を閉じると15秒で止まる）"""
-    _require_local(request)
+    remote_access.require_local(request)
     if body.label and body.label not in policy.ACTIVITY_LABELS:
         raise HTTPException(status_code=422, detail="ラベルが違います")
     activity.set_eval_label(body.label)
@@ -119,7 +106,7 @@ def get_report(db: Session = Depends(get_db)):
 
 @router.post("/api/activity/suggest")
 def post_suggest(request: Request, db: Session = Depends(get_db)):
-    _require_local(request)
+    remote_access.require_local(request)
     return activity.suggest(db)
 
 
@@ -127,7 +114,7 @@ def post_suggest(request: Request, db: Session = Depends(get_db)):
 def apply_suggestion(request: Request, db: Session = Depends(get_db)):
     """しきい値の案（評価の記録から本体が作り直したもの）を当てはめる。画面から数値は受け取らない。
     本番の日に甘くする（判定が出にくくなる）変更・基準を作り直す変更は、制限中は 423、そうでなければ翌日から"""
-    _require_local(request)
+    remote_access.require_local(request)
     sug = activity.suggest(db)
     if not sug.get("ok"):
         raise HTTPException(status_code=409, detail="案を出せません：" + "／".join(sug.get("notes") or []))
@@ -147,7 +134,7 @@ class StageBody(BaseModel):
 def post_stage(body: StageBody, request: Request, db: Session = Depends(get_db)):
     """段階を変える。記録だけ：評価の結果（基準）が要る。本番：記録だけの段階からだけ（本人が押したときだけ）。
     本番から戻す（記録だけ・評価）は、制限中は 423、そうでなければ翌日から"""
-    _require_local(request)
+    remote_access.require_local(request)
     if body.stage not in policy.ACTIVITY_STAGES:
         raise HTTPException(status_code=422, detail="段階が違います")
     s = crud.get_all_settings(db)
@@ -173,7 +160,7 @@ class AnswerBody(BaseModel):
 @router.post("/api/activity/answer")
 def post_answer(body: AnswerBody, request: Request, db: Session = Depends(get_db)):
     """「合っていましたか」の答え。記録してしきい値の見直しに使うだけ（判定・数え方は変えない）"""
-    _require_local(request)
+    remote_access.require_local(request)
     n = activity.answer(db, body.id, body.answer)
     if not n:
         raise HTTPException(status_code=404, detail="その判定の記録が見つかりません")

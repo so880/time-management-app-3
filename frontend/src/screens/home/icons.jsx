@@ -61,3 +61,7 @@ export const IconCalendar = (p) => (
 export const IconSparkles = (p) => (
   <svg {...base} {...p}><path d="M11 4l1.6 4.4L17 10l-4.4 1.6L11 16l-1.6-4.4L5 10l4.4-1.6z" /><path d="M18 15l.7 1.8 1.8.7-1.8.7L18 20l-.7-1.8-1.8-.7 1.8-.7z" /></svg>
 )
+// シート（表の形。シートのやること・2026-12-03）
+export const IconSheet = (p) => (
+  <svg {...base} {...p}><rect x="4" y="4.5" width="16" height="15" rx="3" /><path d="M4 9.5h16M4 14.5h16M10 9.5v10" /></svg>
+)
